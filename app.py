@@ -745,6 +745,7 @@ mode_choice = st.sidebar.radio(
         "Regional Forecast (WN2)",
         "Single-Point Forecast (Model Blend)",
         "Seasonal Forecast (SEAS5)",
+        "Oscillations",
         "Analog Search",
     ],
     index=0,
@@ -2903,6 +2904,28 @@ elif analysis_mode == "Short-Range Forecast":
     st.markdown("**Totals by Pacific day (inches)**")
     st.dataframe(forecast.sr_day_table(sr_df), use_container_width=True)
     st.caption("* partial day (the run starts or ends partway through it).")
+
+elif analysis_mode == "Oscillations":
+    try:
+        import oscillation_mode
+    except ImportError as exc:
+        st.error(f"oscillation_mode.py could not be loaded: {exc}")
+        st.stop()
+
+    def osc_station_scope():
+        """Station ids and a label for the sidebar region selection."""
+        _meta = load_metadata(str(DATA_DIR))
+        _hydro = [r for r in selected_regions if r != "California"]
+        if _hydro:
+            _ids = sorted(build_region_map(tuple(_meta.items()), tuple(_hydro)).keys())
+            return _ids, ", ".join(_hydro)
+        _poly = regions["California"]["polygon"]
+        _ids = sorted(sid for sid, m in _meta.items()
+                      if engine.point_in_polygon((m["lat"], m["lon"]), _poly))
+        return _ids, "California"
+
+    oscillation_mode.render(osc_station_scope, forecast_refresh_button,
+                            phone=looks_like_phone())
 
 elif analysis_mode == "Analog Search":
 

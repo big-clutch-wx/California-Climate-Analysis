@@ -1,0 +1,436 @@
+"""
+oscillation_mode.py - the "Oscillations" analysis mode.
+
+render() is called from app.py with the station scope for the sidebar regions.
+Everything numerical lives in oscillations.py.
+"""
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+import oscillations as osc
+
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+MIN_EPISODES = 10          # below this a result is shown but flagged
+DEFAULT_FILL = ["mjo", "enso", "pna", "epo", "eamt", "npj"]
+
+
+@st.cache_resource(ttl=3 * 3600, show_spinner="Loading oscillation indices and forecasts...")
+def _load_indices(refresh):
+    arch = None
+    try:
+        import analogs
+        arch, _ = analogs.load_archive()
+    except Exception:  # noqa: BLE001 - the z500 indices are then just missing
+        arch = None
+    return osc.load_all(z500_arch=arch)
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner="Reading daily precipitation for the region...")
+def _regional_precip(ids):
+    return osc.regional_daily_precip(list(ids))
+
+
+def _available(ix):
+    keys = [k for k in osc.REGISTRY if k in ix.values]
+    if ix.mjo is None and "mjo" in keys:
+        keys.remove("mjo")
+    groups = {}
+    for k in keys:
+        groups.setdefault(osc.REGISTRY[k].group, []).append(k)
+    order = ["Tropical", "Stratosphere", "Northern Hemisphere", "North Pacific",
+             "Momentum / jet", "Pacific decadal"]
+    return [k for g in order for k in groups.get(g, [])]
+
+
+def _fmt_value(key, v):
+    if v is None:
+        return ""
+    if key == "mjo":
+        return f"P{v[0]} amp {v[1]:.2f}"
+    info = osc.REGISTRY[key]
+    if info.kind in ("raw", "qbo"):
+        return f"{v:+.2f} {info.units}"
+    if info.kind == "enso":
+        return f"{v:+.2f} °C"
+    return f"{v:+.2f}"
+
+
+def _new_id():
+    st.session_state["osc_next_id"] = st.session_state.get("osc_next_id", 0) + 1
+    return st.session_state["osc_next_id"]
+
+
+def render(station_scope, refresh_button, phone=False):
+    st.header("Oscillations")
+    st.caption(
+        "Where the main climate oscillations stand, where the models take them, and how "
+        "California precipitation behaved in past days with the same combination of phases. "
+        "Pick conditions one at a time to see how the sample shrinks and whether the signal "
+        "holds. This is history, not a forecast: the indices overlap, and a combination "
+        "with only a handful of past episodes can look wet or dry by chance."
+    )
+
+    top_l, top_r = st.columns([4, 1])
+    with top_r:
+        refresh = refresh_button("osc_update_btn")
+    ix = _load_indices(refresh)
+    avail = _available(ix)
+    if not avail:
+        st.error("None of the index sources could be loaded right now.")
+        if ix.errors:
+            st.json(ix.errors)
+        st.stop()
+
+    # ---- settings -----------------------------------------------------------
+    with st.expander("Settings: season, years, lag, thresholds", expanded=False):
+        c1, c2 = st.columns(2)
+        with c1:
+            months = st.multiselect("Months of the day the conditions are checked", MONTHS,
+                                    default=["Nov", "Dec", "Jan", "Feb", "Mar"], key="osc_months")
+            years = st.slider("Years", 1950, pd.Timestamp.today().year,
+                              (1974, pd.Timestamp.today().year), key="osc_years",
+                              help="MJO data start in 1974. Earlier years drop out of any "
+                                   "combination that uses the MJO.")
+        with c2:
+            lag = st.slider("Outcome starts this many days later", 0, 21, 5, key="osc_lag",
+                            help="0 = the same day. The MJO and mountain torque act with a "
+                                 "delay, so 5-14 days is a reasonable range for them.")
+            window = st.slider("Outcome window (days)", 1, 15, 5, key="osc_window")
+        c3, c4 = st.columns(2)
+        with c3:
+            thr = st.select_slider("Threshold for positive/negative phases (sd)",
+                                   [0.25, 0.5, 0.75, 1.0, 1.5], value=0.5, key="osc_thr")
+        with c4:
+            mjo_amp = st.select_slider("MJO: minimum amplitude to count a phase",
+                                       [0.5, 1.0, 1.5, 2.0], value=1.0, key="osc_mjo_amp")
+    month_nums = [MONTHS.index(m) + 1 for m in months] or list(range(1, 13))
+
+    # ---- current state -------------------------------------------------------
+    st.subheader("Where things stand")
+    today = pd.Timestamp.now(tz="America/Los_Angeles").tz_localize(None).normalize()
+    rows = []
+    for k in avail:
+        info = osc.REGISTRY[k]
+        d, v = osc.latest(ix, k)
+        cat_now = osc.state_on(ix, k, d, thr, mjo_amp)[0] if d is not None else ""
+        f7 = osc.state_on(ix, k, today + pd.Timedelta(days=7), thr, mjo_amp)
+        f14 = osc.state_on(ix, k, today + pd.Timedelta(days=14), thr, mjo_amp)
+        fc = lambda s: (f"{s[0]} ({s[1]:+.1f})" if s[0] and s[2].startswith("forecast")  # noqa: E731
+                        else "")
+        rows.append({"Index": info.name, "Group": info.group,
+                     "Latest": f"{d:%b %d, %Y}" if d is not None else "",
+                     "Value": _fmt_value(k, v), "Phase": cat_now,
+                     "Forecast +7 d": fc(f7), "Forecast +14 d": fc(f14),
+                     "Acts over": info.lead, "Source": info.source})
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    st.caption("Standardized indices are in standard deviations from the 1991-2020 normal "
+               "for that time of year. Forecast columns show the mean of every model that "
+               "forecasts the index; slow indices (ENSO, PDO, QBO, IOD, SOI, WP) have no "
+               "forecast here and are carried forward.")
+    missing = {k: v for k, v in ix.errors.items()}
+    not_built = [k for k in ("eamt", "npj", "eaj", "jlat") if k not in ix.values]
+    if missing or not_built:
+        with st.expander("Indices or forecasts that could not be loaded"):
+            if not_built:
+                st.markdown(
+                    "- **Mountain torque and jet indices**: the ERA5 history file "
+                    "(`analogs/climate_indices_daily.npz`) is not in the bucket yet. Build it "
+                    "with `build_climate_indices.py` and upload it next to the 500 hPa archive.")
+            for k, msg in missing.items():
+                st.markdown(f"- `{k}`: {msg}")
+
+    # ---- forecasts chart -----------------------------------------------------
+    fc_keys = [k for k in avail if k in ix.forecasts]
+    if fc_keys:
+        fk = st.selectbox("Forecast to plot", fc_keys,
+                          format_func=lambda k: osc.REGISTRY[k].name, key="osc_fc_key")
+        st.plotly_chart(_forecast_fig(ix, fk, thr), use_container_width=True)
+
+    # ---- outcome data --------------------------------------------------------
+    ids, scope = station_scope()
+    if not ids:
+        st.warning("No stations in the selected region(s).")
+        st.stop()
+    try:
+        daily = _regional_precip(tuple(ids))
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Could not read precipitation: {exc}")
+        st.stop()
+    out = osc.make_outcome(daily, lag, window)
+
+    # ---- conditions ----------------------------------------------------------
+    st.subheader("Combine phases")
+    st.caption(f"Outcome: **{scope}** precipitation over {window} day(s) starting "
+               f"{lag} day(s) after each matching day, as % of normal for those dates.")
+
+    if "osc_conds" not in st.session_state:
+        st.session_state["osc_conds"] = [
+            {"id": _new_id(), "key": "mjo" if "mjo" in avail else avail[0], "cats": []}]
+
+    with st.expander("Fill the conditions from the current or forecast state"):
+        f1, f2 = st.columns([2, 1])
+        with f1:
+            fill_keys = st.multiselect("Indices to include", avail,
+                                       default=[k for k in DEFAULT_FILL if k in avail],
+                                       format_func=lambda k: osc.REGISTRY[k].name,
+                                       key="osc_fill_keys")
+        with f2:
+            fill_day = st.slider("State on day (0 = latest observed)", 0, 14, 0,
+                                 key="osc_fill_day")
+        if st.button("Fill conditions", key="osc_fill_btn"):
+            new = []
+            for k in fill_keys:
+                if fill_day == 0:
+                    d, _ = osc.latest(ix, k)
+                else:
+                    d = today + pd.Timedelta(days=fill_day)
+                cat, _, how = osc.state_on(ix, k, d, thr, mjo_amp) if d is not None else (None, None, "")
+                if cat:
+                    new.append({"id": _new_id(), "key": k, "cats": [cat], "how": how})
+            if new:
+                st.session_state["osc_conds"] = new
+                st.rerun()
+
+    conds = []
+    for cond in list(st.session_state["osc_conds"]):
+        cid = cond["id"]
+        c1, c2, c3 = st.columns([2, 4, 0.6])
+        kk, ck = f"osc_k_{cid}", f"osc_c_{cid}"
+        if kk not in st.session_state:
+            st.session_state[kk] = cond["key"] if cond["key"] in avail else avail[0]
+        with c1:
+            key = st.selectbox("Index", avail, key=kk, label_visibility="collapsed",
+                               format_func=lambda k: osc.REGISTRY[k].name)
+        opts = osc.categories(key)
+        if ck not in st.session_state:
+            st.session_state[ck] = [c for c in cond["cats"] if c in opts]
+        else:
+            st.session_state[ck] = [c for c in st.session_state[ck] if c in opts]
+        with c2:
+            cats = st.multiselect("Phases", opts, key=ck, label_visibility="collapsed",
+                                  placeholder="Choose one or more phases",
+                                  help=osc.REGISTRY[key].help + (f" Filled from: {cond['how']}."
+                                                                 if cond.get("how") else ""))
+        with c3:
+            if st.button("✕", key=f"osc_rm_{cid}", help="Remove this condition"):
+                st.session_state["osc_conds"] = [c for c in st.session_state["osc_conds"]
+                                                 if c["id"] != cid]
+                st.rerun()
+        cond["key"], cond["cats"] = key, list(cats)
+        if cats:
+            conds.append({"key": key, "cats": list(cats)})
+    b1, b2 = st.columns([1, 5])
+    with b1:
+        if st.button("Add condition", key="osc_add") and len(st.session_state["osc_conds"]) < 10:
+            st.session_state["osc_conds"].append({"id": _new_id(), "key": avail[0], "cats": []})
+            st.rerun()
+
+    steps = osc.composite_steps(ix, out, conds, month_nums, years, thr, mjo_amp)
+    _steps_table(steps)
+    st.plotly_chart(_steps_fig(steps), use_container_width=True)
+    if conds:
+        with st.expander(f"Matching episodes ({steps[-1]['episodes']})"):
+            ep = osc.matched_episodes(out, steps[-1]["mask"])
+            if ep.empty:
+                st.write("No matching days.")
+            else:
+                st.dataframe(ep.round({"pct_normal": 0, "window_precip_in": 2}),
+                             use_container_width=True, hide_index=True,
+                             column_config={"pct_normal": "% of normal",
+                                            "window_precip_in": "mean window precip (in)"})
+
+    # ---- two-index grid ------------------------------------------------------
+    st.subheader("Two indices against each other")
+    g1, g2, g3 = st.columns([2, 2, 2])
+    with g1:
+        ka = st.selectbox("Rows", avail, index=avail.index("mjo") if "mjo" in avail else 0,
+                          format_func=lambda k: osc.REGISTRY[k].name, key="osc_grid_a")
+    with g2:
+        default_b = "enso" if "enso" in avail else avail[-1]
+        kb = st.selectbox("Columns", avail, index=avail.index(default_b),
+                          format_func=lambda k: osc.REGISTRY[k].name, key="osc_grid_b")
+    with g3:
+        within = st.checkbox("Only days matching the conditions above", value=False,
+                             key="osc_grid_within", disabled=not conds)
+    if ka == kb:
+        st.info("Pick two different indices.")
+    else:
+        base = None
+        if within and conds:
+            base = np.ones(len(out.days), dtype=bool)
+            for c in conds:
+                base &= osc.condition_mask(ix, out, c, thr, mjo_amp)
+        grid = osc.phase_grid(ix, out, ka, kb, month_nums, years, thr, mjo_amp, base)
+        st.plotly_chart(_grid_fig(grid, ka, kb), use_container_width=True)
+        st.caption(f"Each cell: % of normal and the number of separate episodes. Cells with "
+                   f"fewer than {MIN_EPISODES} episodes are left grey.")
+
+    # ---- regression ------------------------------------------------------------
+    st.subheader("All indices at once")
+    reg_default = [k for k in ("mjo", "enso", "pdo", "qbo", "ao", "pna", "epo", "eamt", "npj")
+                   if k in avail]
+    r1, r2 = st.columns([3, 2])
+    with r1:
+        reg_keys = st.multiselect("Indices in the model", avail, default=reg_default,
+                                  format_func=lambda k: osc.REGISTRY[k].name, key="osc_reg_keys")
+    with r2:
+        inter_opts = ["None"] + [k for k in reg_keys if k != "mjo"]
+        ia = st.selectbox("Interaction: first", inter_opts, key="osc_ia",
+                          format_func=lambda k: k if k == "None" else osc.REGISTRY[k].name)
+        ib = st.selectbox("Interaction: second", inter_opts, key="osc_ib",
+                          format_func=lambda k: k if k == "None" else osc.REGISTRY[k].name)
+    if reg_keys:
+        inter = (ia, ib) if "None" not in (ia, ib) and ia != ib else None
+        try:
+            tab, r2v, nd, ns = osc.regression(ix, out, reg_keys, month_nums, years, inter)
+            st.plotly_chart(_reg_fig(tab), use_container_width=True)
+            st.caption(
+                f"Fitted on {nd:,} days in {ns} seasons. Bars: change in precipitation (as % "
+                f"of normal) for a one standard deviation rise in each index, holding the "
+                f"others fixed; lines: 5-95% range from resampling whole seasons. "
+                f"Together the indices explain {100 * r2v:.0f}% of the day-to-day variation "
+                f"in this window. MJO enters as RMM1 and RMM2: their signs give the direction "
+                f"of the phase that matters.")
+        except ValueError as exc:
+            st.info(str(exc))
+
+    with st.expander("How this works"):
+        st.markdown(
+            "- **Precipitation** is the mean of the stations in the selected region(s) that "
+            "reported each day. The normal is a smooth seasonal cycle fitted to the whole record.\n"
+            "- **% of normal** sums the precipitation over every matching window and divides "
+            "by the sum of the normals for the same dates, so wet episodes count in proportion.\n"
+            "- **Episodes** are separate runs of matching days (a gap of more than 3 days "
+            "starts a new one). Consecutive days are not independent, so the episode count, "
+            "not the day count, says how much evidence there is.\n"
+            "- **p-value and chance range**: the condition's day mask is shifted by random "
+            "offsets of a year or more and recomputed 400 times. That keeps how long the "
+            "phases last. The chance range is the 5-95% spread of those shifted results.\n"
+            "- **EPO, West Coast ridge, Gulf of Alaska** come from the ERA5 500 hPa archive "
+            "used by Analog Search, with the trend removed; their forecasts use the same "
+            "boxes on the WN2, EPS, AIFS-ENS and AIFS 500 hPa fields.\n"
+            "- **Mountain torque** uses sea-level pressure reduced to the surface and ERA5 "
+            "terrain over 20-60N, 70-150E. **Jet indices** use 250 hPa wind.\n"
+            "- With many indices, some combinations will look strong by chance. Prefer "
+            "results that hold up as conditions are added, that make physical sense, and "
+            "that agree with the regression."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Figures and tables
+# ---------------------------------------------------------------------------
+
+def _steps_table(steps):
+    df = pd.DataFrame([{k: v for k, v in s.items() if k != "mask"} for s in steps])
+    df["note"] = np.where(df["episodes"] < MIN_EPISODES, "few episodes", "")
+    df.loc[0, "note"] = "baseline"
+    df["chance range"] = [
+        "" if not np.isfinite(lo) else f"{lo:.0f}-{hi:.0f}%"
+        for lo, hi in zip(df["chance_lo"], df["chance_hi"])]
+    show = df[["step", "days", "episodes", "pct_normal", "above_normal_pct", "chance range",
+               "p_value", "note"]]
+    st.dataframe(
+        show, use_container_width=True, hide_index=True,
+        column_config={
+            "step": "Conditions",
+            "pct_normal": st.column_config.NumberColumn("% of normal", format="%.0f"),
+            "above_normal_pct": st.column_config.NumberColumn(
+                "windows above normal %", format="%.0f",
+                help="Share of matching windows wetter than normal. Compare with the "
+                     "baseline row: precipitation is skewed, so it is well under 50% overall."),
+            "p_value": st.column_config.NumberColumn("p-value", format="%.2f"),
+        })
+
+
+def _steps_fig(steps):
+    names = ["All days"] + [f"+{i}" for i in range(1, len(steps))]
+    vals = [s["pct_normal"] for s in steps]
+    colors = ["#9aa5b1"] + ["#2b6cb0" if (s["pct_normal"] or 0) >= 100 else "#c05621"
+                            for s in steps[1:]]
+    colors = [c if i == 0 or steps[i]["episodes"] >= MIN_EPISODES else "#cbd2d9"
+              for i, c in enumerate(colors)]
+    fig = go.Figure(go.Bar(x=names, y=vals, marker_color=colors,
+                           text=[f"{v:.0f}%<br>{s['episodes']} ep" if np.isfinite(v) else ""
+                                 for v, s in zip(vals, steps)],
+                           textposition="outside", hovertext=[s["step"] for s in steps]))
+    for i, s in enumerate(steps):
+        if np.isfinite(s["chance_lo"]):
+            fig.add_shape(type="rect", x0=i - 0.42, x1=i + 0.42, y0=s["chance_lo"],
+                          y1=s["chance_hi"], line_width=0, fillcolor="rgba(0,0,0,0.10)")
+    fig.add_hline(y=100, line_dash="dot", line_color="#555")
+    fig.update_layout(height=320, margin=dict(l=10, r=10, t=30, b=10),
+                      yaxis_title="% of normal", showlegend=False,
+                      title="Each added condition (grey band: range expected by chance)")
+    return fig
+
+
+MODEL_COLORS = {"GEFS": "#2f855a", "EPS": "#2b6cb0", "AIFS-ENS": "#805ad5",
+                "WN2": "#c05621", "AIFS": "#d53f8c"}
+
+
+def _forecast_fig(ix, key, thr):
+    info = osc.REGISTRY[key]
+    fig = go.Figure()
+    s = ix.values.get(key)
+    if s is not None and not s.empty:
+        recent = s[s.index >= s.index[-1] - pd.Timedelta(days=60)]
+        fig.add_trace(go.Scatter(x=recent.index, y=recent.values, name="Observed",
+                                 line=dict(color="#1a202c", width=2)))
+    fs = osc.forecast_summary(ix, key)
+    for model, g in fs.groupby("model"):
+        g = g.sort_values("valid")
+        col = MODEL_COLORS.get(model, "#4a5568")
+        init = ix.inits.get((key, model))
+        label = f"{model}" + (f" {init:%b %d %H}Z" if init is not None else "")
+        if g["members"].max() > 1:
+            fig.add_trace(go.Scatter(x=list(g["valid"]) + list(g["valid"][::-1]),
+                                     y=list(g["p90"]) + list(g["p10"][::-1]), fill="toself",
+                                     fillcolor=col, opacity=0.15, line=dict(width=0),
+                                     hoverinfo="skip", showlegend=False))
+        fig.add_trace(go.Scatter(x=g["valid"], y=g["mean"], name=label,
+                                 line=dict(color=col, width=2, dash="dash")))
+    for y in (thr, -thr):
+        fig.add_hline(y=y, line_dash="dot", line_color="#a0aec0")
+    fig.add_hline(y=0, line_color="#cbd2d9")
+    fig.update_layout(height=340, margin=dict(l=10, r=10, t=40, b=10),
+                      title=f"{info.name}: last 60 days and forecasts (band: 10-90% of members)",
+                      yaxis_title="standard deviations", legend=dict(orientation="h", y=-0.2))
+    return fig
+
+
+def _grid_fig(grid, ka, kb):
+    ra, cb = osc.categories(ka), osc.categories(kb)
+    z = np.full((len(ra), len(cb)), np.nan)
+    text = [["" for _ in cb] for _ in ra]
+    for _, r in grid.iterrows():
+        i, j = ra.index(r["a"]), cb.index(r["b"])
+        if r["days"]:
+            text[i][j] = f"{r['pct_normal']:.0f}%<br>{r['episodes']} ep"
+        if r["episodes"] >= MIN_EPISODES and np.isfinite(r["pct_normal"]):
+            z[i, j] = r["pct_normal"]
+    fig = go.Figure(go.Heatmap(z=z, x=cb, y=ra, text=text, texttemplate="%{text}",
+                               colorscale="BrBG", zmid=100, zmin=40, zmax=160,
+                               colorbar=dict(title="% normal"), hoverongaps=False))
+    fig.update_layout(height=max(300, 42 * len(ra) + 100), margin=dict(l=10, r=10, t=30, b=10),
+                      xaxis_title=osc.REGISTRY[kb].name, yaxis_title=osc.REGISTRY[ka].name,
+                      yaxis=dict(autorange="reversed"), plot_bgcolor="#e2e8f0")
+    return fig
+
+
+def _reg_fig(tab):
+    tab = tab.iloc[::-1]
+    colors = ["#2b6cb0" if v > 0 else "#c05621" for v in tab["pct_per_sd"]]
+    colors = [c if clear else "#cbd2d9" for c, clear in zip(colors, tab["clear"])]
+    fig = go.Figure(go.Bar(
+        x=tab["pct_per_sd"], y=tab["predictor"], orientation="h", marker_color=colors,
+        error_x=dict(type="data", symmetric=False, array=tab["hi"] - tab["pct_per_sd"],
+                     arrayminus=tab["pct_per_sd"] - tab["lo"], color="#4a5568")))
+    fig.add_vline(x=0, line_color="#555")
+    fig.update_layout(height=max(260, 34 * len(tab) + 80), margin=dict(l=10, r=10, t=30, b=10),
+                      xaxis_title="% of normal per +1 sd (grey: range includes zero)",
+                      title="Effect of each index with the others held fixed")
+    return fig
