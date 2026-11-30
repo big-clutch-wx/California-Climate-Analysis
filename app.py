@@ -801,6 +801,7 @@ FORECAST_PRESETS = {
     "Brookings (OR)": (42.05, -124.28),
     "Carson City (NV)": (39.16, -119.77),
     "Crescent City": (41.76, -124.20),
+    "Death Valley": (36.46, -116.87),
     "Eureka": (40.80, -124.16),
     "Fresno": (36.74, -119.79),
     "La Porte": (39.70, -120.98),
