@@ -37,7 +37,11 @@ BUCKET = "https://storage.googleapis.com/cawn2/"
 CPC_DAILY = "https://ftp.cpc.ncep.noaa.gov/cwlinks/norm.daily.{k}.cdas.{lev}.19500101_current.csv"
 CPC_GEFS = "https://ftp.cpc.ncep.noaa.gov/cwlinks/norm.daily.{k}.gefs.{lev}.120days.csv"
 CPC_LEVEL = {"ao": "z1000", "nao": "z500", "pna": "z500"}
-MJO_URL = "http://www.bom.gov.au/climate/mjo/graphics/rmm.74toRealtime.txt"
+MJO_URLS = [
+    "https://www.bom.gov.au/clim_data/IDCKGEM000/rmm.74toRealtime.txt",   # current, updated daily
+    "http://www.bom.gov.au/climate/mjo/graphics/rmm.74toRealtime.txt",    # old copy, stopped in Feb 2024
+]
+RECENT_URL = BUCKET + "analysis/recent.npz"
 ONI_URL = "https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt"
 MONTHLY_URLS = {
     "soi": "https://psl.noaa.gov/data/correlation/soi.data",
@@ -69,6 +73,7 @@ class Info:
     thr: float = 0.5          # raw-unit threshold for kind "raw"
     units: str = "sd"
     lead: str = ""            # how far ahead it tends to matter
+    max_age: int = 0          # days; older than this the latest value is "stale" (0 = by freq)
 
 
 REGISTRY = {i.key: i for i in [
@@ -129,6 +134,19 @@ REGISTRY = {i.key: i for i in [
 SLOW = {"enso", "soi", "iod", "qbo", "pdo", "wpo"}
 REGISTRY["pdo"] = Info("pdo", "PDO", "Pacific decadal", "z", "monthly", "NOAA NCEI (ERSST v5)",
                        "Pacific Decadal Oscillation.", lead="seasons")
+
+
+def max_age_days(key):
+    info = REGISTRY[key]
+    if info.max_age:
+        return info.max_age
+    if key == "enso":
+        return 100                                    # ONI is published about 2-3 months late
+    return 10 if info.freq == "daily" else 75
+
+
+def is_stale(key, last_date, today):
+    return last_date is None or (pd.Timestamp(today).normalize() - pd.Timestamp(last_date)).days > max_age_days(key)
 
 
 def categories(key):
@@ -399,8 +417,20 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
         attempt(k + "_forecast", gefs)
 
     def mjo():
-        ix.mjo = parse_rmm(_get(MJO_URL, 60).text)
-        ix.values["mjo"] = ix.mjo["amp"]
+        best = None
+        for url in MJO_URLS:
+            try:
+                df = parse_rmm(_get(url, 60).text)
+            except Exception:  # noqa: BLE001 - try the next address
+                continue
+            if best is None or df.index[-1] > best.index[-1]:
+                best = df
+            if best.index[-1] >= pd.Timestamp.now().normalize() - pd.Timedelta(days=10):
+                break
+        if best is None:
+            raise ValueError("no RMM file could be read")
+        ix.mjo = best
+        ix.values["mjo"] = best["amp"]
     attempt("mjo", mjo)
 
     def oni():
@@ -419,6 +449,29 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
             ix.values[key] = d
         attempt(key, monthly)
 
+    # Daily 12 UTC analyses saved by the wn2 job; they carry the observed indices past the
+    # end of the (hand-built) ERA5 files
+    recent = {}
+
+    def recent_load():
+        with np.load(io.BytesIO(_get(RECENT_URL, 60).content)) as f:
+            d = pd.DatetimeIndex(f["dates"].astype("int64").astype("datetime64[D]"))
+            recent["dates"] = d
+            for key in Z500_BOXES:
+                recent[key] = pd.Series(z500_box_raw(f["z"], f["lat"], f["lon"], key), index=d)
+            for key in defs.INDEX_KEYS:
+                if key in f.files:
+                    recent[key] = pd.Series(f[key].astype(float), index=d).dropna()
+    attempt("analysis_recent", recent_load)
+    ix.errors.pop("analysis_recent", None) if not recent else None
+
+    def extend(hist, key):
+        add = recent.get(key)
+        if add is None or add.empty:
+            return hist
+        add = add[add.index > hist.index.max()]
+        return pd.concat([hist, add]) if len(add) else hist
+
     # z500 boxes: history from the archive, forecasts from the bucket's model files
     if z500_arch is not None:
         def boxes():
@@ -426,7 +479,8 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
             for key, s in raw.items():
                 st = Standardizer(s.index, s.values, detrend=True)
                 ix.standardizers[key] = st
-                ix.values[key] = pd.Series(st.z(s.index, s.values), index=s.index)
+                full = extend(s, key)
+                ix.values[key] = pd.Series(st.z(full.index, full.values), index=full.index)
         attempt("epo", boxes)
         for model, label in Z500_MODELS.items():
             def z5(model=model, label=label):
@@ -452,7 +506,8 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
                         continue
                     st = Standardizer(s.index, s.values)
                     ix.standardizers[key] = st
-                    ix.values[key] = pd.Series(st.z(s.index, s.values), index=s.index)
+                    full = extend(s, key)
+                    ix.values[key] = pd.Series(st.z(full.index, full.values), index=full.index)
     attempt("eamt", derived)
     for model, label in Z500_MODELS.items():
         def der_fc(model=model, label=label):
@@ -783,6 +838,8 @@ def state_on(ix, key, day, thr=0.5, mjo_min_amp=1.0):
         if hit.empty:
             return None, None, "missing"
         r = hit.iloc[-1]
+        if (day - hit.index[-1]).days > max_age_days("mjo"):
+            return None, None, f"stale (last {hit.index[-1]:%b %d, %Y})"
         cat = MJO_CATS[0] if r["amp"] < mjo_min_amp else f"Phase {int(r['phase'])}"
         how = "observed" if hit.index[-1] == day else f"persisted from {hit.index[-1]:%b %d}"
         return cat, float(r["amp"]), how
@@ -799,6 +856,8 @@ def state_on(ix, key, day, thr=0.5, mjo_min_amp=1.0):
     if s is not None and not s.empty:
         past = s.loc[:day]
         if not past.empty:
+            if (day - past.index[-1]).days > max_age_days(key):
+                return None, None, f"stale (last {past.index[-1]:%b %d, %Y})"
             v = float(past.iloc[-1])
             return categorize(key, [v], thr)[0], v, f"persisted from {past.index[-1]:%b %d}"
     return None, None, "missing"

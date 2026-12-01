@@ -49,7 +49,8 @@ BASE_PERIOD = (1991, 2020)
 HARMONICS = 3
 
 # BoM publishes the Wheeler-Hendon RMM index back to 1974 as a text file.
-MJO_URL = "http://www.bom.gov.au/climate/mjo/graphics/rmm.74toRealtime.txt"
+MJO_URL = "https://www.bom.gov.au/clim_data/IDCKGEM000/rmm.74toRealtime.txt"
+MJO_URL_OLD = "http://www.bom.gov.au/climate/mjo/graphics/rmm.74toRealtime.txt"   # stopped Feb 2024
 
 # Named analysis domains: (lat_min, lat_max, lon_min, lon_max), degrees east.
 DOMAINS = {
@@ -492,9 +493,14 @@ def parse_rmm(text):
 
 
 def load_mjo(url=MJO_URL):
-    resp = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
-    resp.raise_for_status()
-    return parse_rmm(resp.text)
+    try:
+        resp = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+        resp.raise_for_status()
+        return parse_rmm(resp.text)
+    except Exception:  # noqa: BLE001 - fall back to the old address, which is out of date
+        resp = requests.get(MJO_URL_OLD, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+        resp.raise_for_status()
+        return parse_rmm(resp.text)
 
 
 def mjo_label(mjo, date):

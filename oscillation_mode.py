@@ -115,17 +115,27 @@ def render(station_scope, refresh_button, phone=False):
     for k in avail:
         info = osc.REGISTRY[k]
         d, v = osc.latest(ix, k)
-        cat_now = osc.state_on(ix, k, d, thr, mjo_amp)[0] if d is not None else ""
+        stale = osc.is_stale(k, d, today)
+        cat_now = ("" if d is None else "stale" if stale
+                   else osc.state_on(ix, k, d, thr, mjo_amp)[0])
         f7 = osc.state_on(ix, k, today + pd.Timedelta(days=7), thr, mjo_amp)
         f14 = osc.state_on(ix, k, today + pd.Timedelta(days=14), thr, mjo_amp)
+        if stale:
+            f7 = f14 = (None, None, "stale")
         fc = lambda s: (f"{s[0]} ({s[1]:+.1f})" if s[0] and s[2].startswith("forecast")  # noqa: E731
                         else "")
         rows.append({"Index": info.name, "Group": info.group,
-                     "Latest": f"{d:%b %d, %Y}" if d is not None else "",
+                     "Latest": (f"{d:%b %d, %Y}" if d is not None else "") + (" (stale)" if stale else ""),
                      "Value": _fmt_value(k, v), "Phase": cat_now,
                      "Forecast +7 d": fc(f7), "Forecast +14 d": fc(f14),
                      "Acts over": info.lead, "Source": info.source})
     st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    stale_names = [osc.REGISTRY[k].name for k in avail
+                   if osc.is_stale(k, osc.latest(ix, k)[0], today)]
+    if stale_names:
+        st.warning("No current value for: " + ", ".join(stale_names) + ". Their source files "
+                   "have not been updated recently, so they are left out of 'Fill conditions' "
+                   "and shown as stale instead of carrying an old value forward.")
     st.caption("Standardized indices are in standard deviations from the 1991-2020 normal "
                "for that time of year. Forecast columns show the mean of every model that "
                "forecasts the index; slow indices (ENSO, PDO, QBO, IOD, SOI, WP) have no "
@@ -178,16 +188,13 @@ def render(station_scope, refresh_button, phone=False):
                                        format_func=lambda k: osc.REGISTRY[k].name,
                                        key="osc_fill_keys")
         with f2:
-            fill_day = st.slider("State on day (0 = latest observed)", 0, 14, 0,
+            fill_day = st.slider("State on day (0 = today)", 0, 14, 0,
                                  key="osc_fill_day")
         if st.button("Fill conditions", key="osc_fill_btn"):
             new = []
             for k in fill_keys:
-                if fill_day == 0:
-                    d, _ = osc.latest(ix, k)
-                else:
-                    d = today + pd.Timedelta(days=fill_day)
-                cat, _, how = osc.state_on(ix, k, d, thr, mjo_amp) if d is not None else (None, None, "")
+                d = today + pd.Timedelta(days=fill_day)
+                cat, _, how = osc.state_on(ix, k, d, thr, mjo_amp)      # stale indices give None
                 if cat:
                     new.append({"id": _new_id(), "key": k, "cats": [cat], "how": how})
             if new:
