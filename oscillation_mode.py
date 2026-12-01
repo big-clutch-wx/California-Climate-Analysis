@@ -15,6 +15,17 @@ import oscillations as osc
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 MIN_EPISODES = 10          # below this a result is shown but flagged
 DEFAULT_FILL = ["mjo", "enso", "pna", "epo", "eamt", "npj"]
+MJO_PLOT_BASE = "https://www.cpc.ncep.noaa.gov/products/precip/CWlink/MJO/CLIVAR/"
+MJO_PLOTS = {
+    "ECMWF ensemble (bias-corrected)": "ECMF_BC.png",
+    "ECMWF ensemble": "ECMF.png",
+    "GEFS ensemble (bias-corrected)": "GEFS_BC.png",
+    "GEFS ensemble": "GEFS.png",
+    "ECMWF extended range (bias-corrected)": "EMON_BC.png",
+    "BoM (bias-corrected)": "BOMM_BC.png",
+    "JMA": "JMAN.png",
+    "CFS": "NCFS.png",
+}
 
 
 @st.cache_resource(ttl=3 * 3600, show_spinner="Loading oscillation indices and forecasts...")
@@ -51,6 +62,8 @@ def _fmt_value(key, v):
     if key == "mjo":
         return f"P{v[0]} amp {v[1]:.2f}"
     info = osc.REGISTRY[key]
+    if info.kind == "qbop":
+        return osc.QBOP_CATS[int(v)]
     if info.kind in ("raw", "qbo"):
         return f"{v:+.2f} {info.units}"
     if info.kind == "enso":
@@ -139,7 +152,8 @@ def render(station_scope, refresh_button, phone=False):
     st.caption("Standardized indices are in standard deviations from the 1991-2020 normal "
                "for that time of year. Forecast columns show the mean of every model that "
                "forecasts the index; slow indices (ENSO, PDO, QBO, SOI, WP) have no "
-               "forecast here and are carried forward.")
+               "forecast here and are carried forward. The MJO has no numeric forecast "
+               "here; its CPC forecast plots are shown below.")
     missing = {k: v for k, v in ix.errors.items()}
     not_built = [k for k in ("eamt", "npj", "eaj", "jlat") if k not in ix.values]
     if missing or not_built:
@@ -158,6 +172,20 @@ def render(station_scope, refresh_button, phone=False):
         fk = st.selectbox("Forecast to plot", fc_keys,
                           format_func=lambda k: osc.REGISTRY[k].name, key="osc_fc_key")
         st.plotly_chart(_forecast_fig(ix, fk, thr), use_container_width=True)
+
+
+    # ---- MJO forecast plots (CPC) --------------------------------------------
+    with st.expander("MJO forecast plots (NOAA Climate Prediction Center)", expanded=True):
+        st.caption("CPC publishes these as pictures, not numbers, so they are shown here but not "
+                   "used in the conditions below. Black: last 40 days observed; yellow: ensemble "
+                   "members; the line then runs through the ensemble mean. Outside the circle "
+                   "(amplitude above 1) the MJO is active.")
+        chosen = st.multiselect("Models", list(MJO_PLOTS), default=list(MJO_PLOTS)[:2], key="osc_mjo_plots")
+        stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%d%H")[:-1] + "0"
+        cols = st.columns(1 if phone or len(chosen) < 2 else 2)
+        for i, name in enumerate(chosen):
+            with cols[i % len(cols)]:
+                st.image(f"{MJO_PLOT_BASE}{MJO_PLOTS[name]}?t={stamp}", caption=name)
 
     # ---- outcome data --------------------------------------------------------
     ids, scope = station_scope()
@@ -277,11 +305,12 @@ def render(station_scope, refresh_button, phone=False):
 
     # ---- regression ------------------------------------------------------------
     st.subheader("All indices at once")
+    reg_avail = [k for k in avail if osc.REGISTRY[k].kind != "qbop"]      # categories only
     reg_default = [k for k in ("mjo", "enso", "pdo", "qbo", "ao", "pna", "epo", "eamt", "npj")
-                   if k in avail]
+                   if k in reg_avail]
     r1, r2 = st.columns([3, 2])
     with r1:
-        reg_keys = st.multiselect("Indices in the model", avail, default=reg_default,
+        reg_keys = st.multiselect("Indices in the model", reg_avail, default=reg_default,
                                   format_func=lambda k: osc.REGISTRY[k].name, key="osc_reg_keys")
     with r2:
         inter_opts = ["None"] + [k for k in reg_keys if k != "mjo"]

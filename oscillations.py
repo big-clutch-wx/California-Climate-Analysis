@@ -63,6 +63,12 @@ ENSO_CATS = ["La Niña (strong, ONI ≤ -1)", "La Niña (weak)", "Neutral",
 MJO_CATS = ["Weak (amp < min)"] + [f"Phase {p}" for p in range(1, 9)]
 TRI_CATS = ["Negative", "Neutral", "Positive"]
 QBO_CATS = ["Easterly", "Westerly"]
+QBOP_CATS = ["Westerly, strengthening", "Westerly, weakening",
+             "Easterly, strengthening", "Easterly, weakening"]
+NASA_QBO = "https://acd-ext.gsfc.nasa.gov/Data_services/met/qbo/"
+NASA_QBO_MONTHLY = NASA_QBO + "QBO_Singapore_Uvals_GSFC.txt"          # 1976-, 300-10 hPa, monthly
+NASA_QBO_DAILY = NASA_QBO + "QBO_Singapore_3yr_Uvals_GSFC.txt"        # last 3 years, 12-hourly
+QBO_LEVELS = (10, 15, 20, 30, 40, 50, 70)
 
 
 @dataclass
@@ -90,9 +96,14 @@ REGISTRY = {i.key: i for i in [
     Info("soi", "SOI", "Tropical", "z", "monthly", "NOAA CPC",
          "Southern Oscillation Index (Tahiti minus Darwin pressure). Negative = El Niño-like.",
          lead="months"),
-    Info("qbo", "QBO (30 hPa)", "Stratosphere", "qbo", "monthly", "NOAA CPC",
+    Info("qbo", "QBO (30 hPa)", "Stratosphere", "qbo", "monthly", "NASA GSFC Singapore winds (NOAA CPC)",
          "Quasi-Biennial Oscillation: 30 hPa equatorial zonal wind, m/s. Easterly or westerly.",
          thr=0.0, units="m/s", lead="months"),
+    Info("qbop", "QBO phase (profile)", "Stratosphere", "qbop", "daily", "NASA GSFC Singapore winds",
+         "QBO phase from the Singapore wind profile: the 30 hPa wind plus the shear above it "
+         "(15 hPa minus 50 hPa). Easterlies or westerlies descending from the top make the "
+         "30 hPa wind weaken and reverse; the same shear of the opposite sign makes it strengthen.",
+         lead="months"),
     Info("ao", "Arctic Oscillation", "Northern Hemisphere", "z", "daily", "CPC (GEFS forecast)",
          "Negative AO: weak polar vortex, cold air spilling south.", lead="days"),
     Info("nao", "North Atlantic Oscillation", "Northern Hemisphere", "z", "daily",
@@ -158,6 +169,8 @@ def categories(key):
         return list(MJO_CATS)
     if kind == "qbo":
         return list(QBO_CATS)
+    if kind == "qbop":
+        return list(QBOP_CATS)
     return list(TRI_CATS)
 
 
@@ -361,6 +374,76 @@ def parse_tele_column(text, col):
     return pd.Series(vals).sort_index()
 
 
+def parse_qbo_monthly(text):
+    """NASA GSFC monthly Singapore winds: rows 'month year u300 ... u10 phase'.
+
+    Returns a DataFrame indexed by month start with one column per pressure level (hPa)."""
+    levels, rows = None, {}
+    for line in text.splitlines():
+        if levels is None and line.strip().lower().startswith("press"):
+            levels = [float(x) for x in _NUM.findall(line.split(":", 1)[-1])]
+            continue
+        m = re.match(r"^\s*(\d{1,2})\s+((?:19|20)\d\d)\s+(.*)$", line)
+        if not (m and levels) or not 1 <= int(m.group(1)) <= 12:
+            continue
+        vals = _NUM.findall(m.group(3))
+        if len(vals) >= len(levels):
+            rows[pd.Timestamp(int(m.group(2)), int(m.group(1)), 1)] = [float(v) for v in vals[:len(levels)]]
+    if len(rows) < 24:
+        raise ValueError("no monthly Singapore winds found")
+    df = pd.DataFrame.from_dict(rows, orient="index", columns=levels).sort_index()
+    return df.where(df.abs() < 99)
+
+
+def parse_qbo_daily(text):
+    """NASA GSFC daily Singapore winds: a 'P (hPa)' line of levels, then 'YYYYMMDDHH u...' rows.
+
+    Returns a DataFrame of daily means, one column per pressure level (hPa)."""
+    levels, buf, collecting, rows = None, [], False, {}
+    for line in text.splitlines():
+        t = line.strip()
+        if re.match(r"^\d{10}\s", t):
+            if levels is None:
+                levels, collecting = buf, False
+                if len(levels) < 5:
+                    raise ValueError("pressure levels not found")
+            vals = _NUM.findall(t.split(None, 1)[1])
+            if len(vals) == len(levels):
+                rows[pd.Timestamp(t[:4] + "-" + t[4:6] + "-" + t[6:8]) + pd.Timedelta(hours=int(t[8:10]))] = \
+                    [float(v) for v in vals]
+        elif levels is None and t.lower().startswith("p (hpa)"):
+            buf, collecting = [float(x) for x in _NUM.findall(t.split(":", 1)[-1])], True
+        elif levels is None and collecting and re.match(r"^[\d.\s]+$", t) and t:
+            buf += [float(x) for x in _NUM.findall(t)]
+    if len(rows) < 10:
+        raise ValueError("no daily Singapore winds found")
+    df = pd.DataFrame.from_dict(rows, orient="index", columns=levels).sort_index()
+    df = df.where(df.abs() < 99)
+    return df.groupby(df.index.normalize()).mean()
+
+
+def _nearest_level(df, p):
+    return min(df.columns, key=lambda c: abs(np.log(c / p)))
+
+
+def qbo_profile(monthly, daily=None):
+    """Daily winds (m/s) at QBO_LEVELS: monthly means spread over days, replaced by the
+    daily record wherever that exists, smoothed with a 10-day trailing mean."""
+    prof = pd.DataFrame({p: monthly_to_daily(monthly[_nearest_level(monthly, p)]) for p in QBO_LEVELS})
+    if daily is not None and len(daily):
+        d = pd.DataFrame({p: daily[_nearest_level(daily, p)] for p in QBO_LEVELS})
+        prof = d.combine_first(prof)
+    return prof.sort_index().rolling(10, min_periods=3).mean()
+
+
+def qbo_phase_codes(prof):
+    """0..3 index into QBOP_CATS: sign of the 30 hPa wind and of the shear 15 hPa minus 50 hPa."""
+    ok = prof[[15, 30, 50]].notna().all(axis=1)
+    u30, shear = prof[30][ok], (prof[15] - prof[50])[ok]
+    code = np.where(u30 >= 0, np.where(shear >= 0, 0, 1), np.where(shear < 0, 2, 3))
+    return pd.Series(code.astype(float), index=u30.index)
+
+
 def monthly_to_daily(s, end=None):
     """Spread monthly values (indexed by month start) over every day of the month."""
     if s.empty:
@@ -496,6 +579,21 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
             ix.values[key] = d
         attempt(key, monthly)
 
+    def qbo_nasa():
+        monthly = parse_qbo_monthly(_get(NASA_QBO_MONTHLY, 90).text)
+        daily = None
+        try:
+            daily = parse_qbo_daily(_get(NASA_QBO_DAILY, 120).text)
+        except Exception as exc:  # noqa: BLE001 - the monthly file alone still works
+            ix.errors["qbo_daily"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+        prof = qbo_profile(monthly, daily)
+        u30 = prof[30].dropna()
+        old = ix.values.get("qbo")
+        if old is None or old.empty or u30.index.max() >= old.index.max():
+            ix.values["qbo"] = u30
+        ix.values["qbop"] = qbo_phase_codes(prof)
+    attempt("qbop", qbo_nasa)
+
     # Daily 12 UTC analyses saved by the wn2 job; they carry the observed indices past the
     # end of the (hand-built) ERA5 files
     recent = {}
@@ -613,6 +711,9 @@ def categorize(key, v, thr=0.5):
         return out
     if info.kind == "qbo":
         return np.where(v < 0, "Easterly", "Westerly").astype(object)
+    if info.kind == "qbop":
+        codes = np.nan_to_num(v, nan=0).astype(int).clip(0, 3)
+        return np.array(QBOP_CATS, dtype=object)[codes]
     t = info.thr if info.kind == "raw" else thr
     return np.where(v > t, "Positive", np.where(v < -t, "Negative", "Neutral")).astype(object)
 
