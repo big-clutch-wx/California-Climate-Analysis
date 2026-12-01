@@ -43,12 +43,17 @@ MJO_URLS = [
 ]
 RECENT_URL = BUCKET + "analysis/recent.npz"
 ONI_URL = "https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt"
-MONTHLY_URLS = {
-    "soi": "https://psl.noaa.gov/data/correlation/soi.data",
-    "pdo": "https://www.ncei.noaa.gov/pub/data/cmb/ersst/v5/index/ersst.v5.pdo.dat",
-    "qbo": "https://psl.noaa.gov/data/correlation/qbo.data",
-    "iod": "https://psl.noaa.gov/gcos_wgsp/Timeseries/Data/dmi.had.long.data",
-    "wp": "https://psl.noaa.gov/data/correlation/wp.data",
+# Each monthly index lists its sources; the one with the newest data wins.
+# ("table" = year + 12 monthly values, possibly several tables; "tele" = CPC tele_index.nh)
+MONTHLY_SOURCES = {
+    "qbo": [("https://www.cpc.ncep.noaa.gov/data/indices/qbo.u30.index", "table", None),
+            ("https://psl.noaa.gov/data/correlation/qbo.data", "table", None)],
+    "soi": [("https://www.cpc.ncep.noaa.gov/data/indices/soi", "table", None),
+            ("https://psl.noaa.gov/data/correlation/soi.data", "table", None)],
+    "wp": [("https://ftp.cpc.ncep.noaa.gov/wd52dg/data/indices/tele_index.nh", "tele", 4),
+           ("https://psl.noaa.gov/data/correlation/wp.data", "table", None)],
+    "iod": [("https://psl.noaa.gov/gcos_wgsp/Timeseries/Data/dmi.had.long.data", "table", None)],
+    "pdo": [("https://www.ncei.noaa.gov/pub/data/cmb/ersst/v5/index/ersst.v5.pdo.dat", "table", None)],
 }
 DERIVED_URL = BUCKET + "analogs/climate_indices_daily.npz"
 Z500_MODELS = {"eps": "EPS", "aifs-ens": "AIFS-ENS", "wn2": "WN2", "aifs-single": "AIFS"}
@@ -83,13 +88,13 @@ REGISTRY = {i.key: i for i in [
          "weeks later.", lead="1-3 weeks"),
     Info("enso", "ENSO (ONI)", "Tropical", "enso", "monthly", "CPC ONI",
          "Oceanic Nino Index for the 3-month season centred on the month.", lead="months"),
-    Info("soi", "SOI", "Tropical", "z", "monthly", "NOAA PSL",
+    Info("soi", "SOI", "Tropical", "z", "monthly", "NOAA CPC",
          "Southern Oscillation Index (Tahiti minus Darwin pressure). Negative = El Niño-like.",
          lead="months"),
-    Info("iod", "IOD (DMI)", "Tropical", "raw", "monthly", "NOAA PSL (HadISST)",
+    Info("iod", "IOD (DMI)", "Tropical", "raw", "monthly", "NOAA PSL (HadISST, often months behind)",
          "Indian Ocean Dipole Mode Index, °C. Positive/negative beyond ±0.4 °C.",
          thr=0.4, units="°C", lead="months"),
-    Info("qbo", "QBO (30 hPa)", "Stratosphere", "qbo", "monthly", "NOAA PSL",
+    Info("qbo", "QBO (30 hPa)", "Stratosphere", "qbo", "monthly", "NOAA CPC",
          "Quasi-Biennial Oscillation: 30 hPa equatorial zonal wind, m/s. Easterly or westerly.",
          thr=0.0, units="m/s", lead="months"),
     Info("ao", "Arctic Oscillation", "Northern Hemisphere", "z", "daily", "CPC (GEFS forecast)",
@@ -112,7 +117,7 @@ REGISTRY = {i.key: i for i in [
          "ERA5 500 hPa archive (WN2/EPS/AIFS forecasts)",
          "500 hPa anomaly over 45-60N, 160-135W. Negative = deep Gulf of Alaska low.",
          lead="days"),
-    Info("wpo", "West Pacific (WP)", "North Pacific", "z", "monthly", "NOAA PSL",
+    Info("wpo", "West Pacific (WP)", "North Pacific", "z", "monthly", "NOAA CPC",
          "West Pacific teleconnection (monthly).", lead="weeks"),
     Info("eamt", "East Asian mountain torque", "Momentum / jet", "z", "daily",
          "ERA5 (build_climate_indices.py), wn2 job forecasts",
@@ -298,30 +303,65 @@ def parse_oni(text):
     return s[~s.index.duplicated(keep="last")]
 
 
-def parse_monthly_table(text):
-    """Rows of 'year v1 .. v12' (PSL / NCEI style). Values with |v| >= 99 are missing.
+_NUM = re.compile(r"-?\d+(?:\.\d+)?")
+_FLOAT = re.compile(r"-?\d+\.\d+")
 
-    When a file holds two tables with the same years (CPC style), the last one wins.
+
+def parse_blocks(text):
+    """All 'year + 12 monthly values' tables in a file, each as a Series (month-start index).
+
+    Handles values run together without spaces ("1.67-999.90"), blocks that start with a
+    'YEAR JAN FEB ...' header, and missing-value markers (|v| >= 99).
     """
+    blocks, cur = [], None
+    for line in text.splitlines():
+        if line.strip().upper().startswith("YEAR"):
+            cur = {}
+            blocks.append(cur)
+            continue
+        m = re.match(r"^\s*((?:18|19|20)\d\d)(.*)$", line)
+        if not m:
+            continue
+        vals = _FLOAT.findall(m.group(2))
+        if len(vals) < 12:
+            vals = _NUM.findall(m.group(2))
+        if len(vals) < 12:
+            continue
+        if cur is None:
+            cur = {}
+            blocks.append(cur)
+        y = int(m.group(1))
+        for mo, v in enumerate(vals[:12], start=1):
+            v = float(v)
+            if abs(v) < 99:
+                cur[pd.Timestamp(y, mo, 1)] = v
+    out = [pd.Series(b).sort_index() for b in blocks if len(b) >= 24]
+    if not out:
+        raise ValueError("no monthly table found")
+    return out
+
+
+def parse_monthly_table(text):
+    """The table with the newest data (the first one if several end at the same month)."""
+    best = None
+    for s in parse_blocks(text):
+        if best is None or s.index.max() > best.index.max():
+            best = s
+    return best
+
+
+def parse_tele_column(text, col):
+    """CPC tele_index.nh: rows 'yy mm v1 v2 ...'; col is the 0-based token (4 = WP)."""
     vals = {}
     for line in text.splitlines():
-        f = line.split()
-        if len(f) != 13:
+        t = _NUM.findall(line)
+        if len(t) < 6 or not re.match(r"^\s*\d{4}\s+\d{1,2}\s", line):
             continue
-        try:
-            y = int(f[0])
-            nums = [float(x) for x in f[1:]]
-        except ValueError:
-            continue
-        if not 1850 <= y <= 2100:
-            continue
-        for m, v in enumerate(nums, start=1):
-            if abs(v) < 99:
-                vals[pd.Timestamp(y, m, 1)] = v
-            else:
-                vals.pop(pd.Timestamp(y, m, 1), None)
+        y, mo = int(t[0]), int(t[1])
+        if 1948 <= y <= 2100 and 1 <= mo <= 12 and abs(float(t[col])) < 99:
+            vals[pd.Timestamp(y, mo, 1)] = float(t[col])
     if len(vals) < 24:
-        raise ValueError("no monthly table found")
+        raise ValueError("no teleconnection rows found")
     return pd.Series(vals).sort_index()
 
 
@@ -437,12 +477,23 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
         ix.values["enso"] = monthly_to_daily(parse_oni(_get(ONI_URL).text))
     attempt("enso", oni)
 
-    for k, url in MONTHLY_URLS.items():
+    for k, sources in MONTHLY_SOURCES.items():
         key = "wpo" if k == "wp" else k
 
-        def monthly(key=key, url=url):
-            s = parse_monthly_table(_get(url).text)
-            d = monthly_to_daily(s)
+        def monthly(key=key, sources=sources):
+            best, errs = None, []
+            for url, how, col in sources:
+                try:
+                    text = _get(url).text
+                    ser = parse_tele_column(text, col) if how == "tele" else parse_monthly_table(text)
+                except Exception as exc:  # noqa: BLE001 - try the next source
+                    errs.append(f"{url.split('/')[2]}: {type(exc).__name__}")
+                    continue
+                if best is None or ser.index.max() > best.index.max():
+                    best = ser
+            if best is None:
+                raise ValueError("no source could be read (" + "; ".join(errs) + ")")
+            d = monthly_to_daily(best)
             if REGISTRY[key].kind == "z":
                 st = Standardizer(d.index, d.values)
                 d = pd.Series(st.z(d.index, d.values), index=d.index)
