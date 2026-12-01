@@ -66,7 +66,7 @@ def _fmt_value(key, v):
         return osc.QBOP_CATS[int(v)]
     if info.kind in ("raw", "qbo"):
         return f"{v:+.2f} {info.units}"
-    if info.kind == "enso":
+    if info.kind in ("enso", "enso3"):
         return f"{v:+.2f} °C"
     return f"{v:+.2f}"
 
@@ -299,13 +299,23 @@ def render(station_scope, refresh_button, phone=False):
             for c in conds:
                 base &= osc.condition_mask(ix, out, c, thr, mjo_amp)
         grid = osc.phase_grid(ix, out, ka, kb, month_nums, years, thr, mjo_amp, base)
-        st.plotly_chart(_grid_fig(grid, ka, kb), use_container_width=True)
+        mark_day = st.slider("Outline the cell for the state on day (0 = today)", 0, 14, 0,
+                             key="osc_grid_day")
+        d_mark = today + pd.Timedelta(days=mark_day)
+        sa, sb = (osc.state_on(ix, k, d_mark, thr, mjo_amp) for k in (ka, kb))
+        mark = (sa[0], sb[0]) if sa[0] and sb[0] else None
+        st.plotly_chart(_grid_fig(grid, ka, kb, mark), use_container_width=True)
+        if mark:
+            st.caption(f"Outlined, for {d_mark:%b %d}: **{mark[0]}** ({sa[2]}) and **{mark[1]}** "
+                       f"({sb[2]}). Indices without a forecast keep their latest value.")
+        else:
+            st.caption("No outline: one of the two indices has no current value.")
         st.caption(f"Each cell: % of normal and the number of separate episodes. Cells with "
                    f"fewer than {MIN_EPISODES} episodes are left grey.")
 
     # ---- regression ------------------------------------------------------------
     st.subheader("All indices at once")
-    reg_avail = [k for k in avail if osc.REGISTRY[k].kind != "qbop"]      # categories only
+    reg_avail = [k for k in avail if osc.REGISTRY[k].kind not in ("qbop", "enso3")]   # categories / duplicate of ENSO
     reg_default = [k for k in ("mjo", "enso", "pdo", "qbo", "ao", "pna", "epo", "eamt", "npj")
                    if k in reg_avail]
     r1, r2 = st.columns([3, 2])
@@ -438,7 +448,7 @@ def _forecast_fig(ix, key, thr):
     return fig
 
 
-def _grid_fig(grid, ka, kb):
+def _grid_fig(grid, ka, kb, mark=None):
     ra, cb = osc.categories(ka), osc.categories(kb)
     z = np.full((len(ra), len(cb)), np.nan)
     text = [["" for _ in cb] for _ in ra]
@@ -451,6 +461,10 @@ def _grid_fig(grid, ka, kb):
     fig = go.Figure(go.Heatmap(z=z, x=cb, y=ra, text=text, texttemplate="%{text}",
                                colorscale="BrBG", zmid=100, zmin=40, zmax=160,
                                colorbar=dict(title="% normal"), hoverongaps=False))
+    if mark and mark[0] in ra and mark[1] in cb:
+        i, j = ra.index(mark[0]), cb.index(mark[1])
+        fig.add_shape(type="rect", x0=j - 0.5, x1=j + 0.5, y0=i - 0.5, y1=i + 0.5,
+                      line=dict(color="#d97706", width=4), layer="above")
     fig.update_layout(height=max(300, 42 * len(ra) + 100), margin=dict(l=10, r=10, t=30, b=10),
                       xaxis_title=osc.REGISTRY[kb].name, yaxis_title=osc.REGISTRY[ka].name,
                       yaxis=dict(autorange="reversed"), plot_bgcolor="#e2e8f0")

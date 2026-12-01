@@ -62,6 +62,7 @@ ENSO_CATS = ["La Niña (strong, ONI ≤ -1)", "La Niña (weak)", "Neutral",
              "El Niño (weak)", "El Niño (strong, ONI ≥ 1)"]
 MJO_CATS = ["Weak (amp < min)"] + [f"Phase {p}" for p in range(1, 9)]
 TRI_CATS = ["Negative", "Neutral", "Positive"]
+ENSO3_CATS = ["La Niña (ONI ≤ -0.5)", "Neutral", "El Niño (ONI ≥ 0.5)"]
 QBO_CATS = ["Easterly", "Westerly"]
 QBOP_CATS = ["Westerly, strengthening", "Westerly, weakening",
              "Easterly, strengthening", "Easterly, weakening"]
@@ -93,6 +94,9 @@ REGISTRY = {i.key: i for i in [
          "weeks later.", lead="1-3 weeks"),
     Info("enso", "ENSO (ONI)", "Tropical", "enso", "monthly", "CPC ONI",
          "Oceanic Nino Index for the 3-month season centred on the month.", lead="months"),
+    Info("enso3", "ENSO (3 classes)", "Tropical", "enso3", "monthly", "CPC ONI",
+         "The same ONI, grouped into La Niña, Neutral and El Niño (±0.5 °C) so that each group "
+         "has enough winters to compare.", units="°C", lead="months"),
     Info("soi", "SOI", "Tropical", "z", "monthly", "NOAA CPC",
          "Southern Oscillation Index (Tahiti minus Darwin pressure). Negative = El Niño-like.",
          lead="months"),
@@ -143,7 +147,7 @@ REGISTRY = {i.key: i for i in [
          "Latitude of the strongest 250 hPa wind, 150E-150W. Negative = jet further south.",
          lead="days"),
 ]}
-SLOW = {"enso", "soi", "qbo", "pdo", "wpo"}
+SLOW = {"enso", "enso3", "soi", "qbo", "pdo", "wpo"}
 REGISTRY["pdo"] = Info("pdo", "PDO", "Pacific decadal", "z", "monthly", "NOAA NCEI (ERSST v5)",
                        "Pacific Decadal Oscillation.", lead="seasons")
 
@@ -152,7 +156,7 @@ def max_age_days(key):
     info = REGISTRY[key]
     if info.max_age:
         return info.max_age
-    if key == "enso":
+    if key in ("enso", "enso3"):
         return 100                                    # ONI is published about 2-3 months late
     return 10 if info.freq == "daily" else 75
 
@@ -167,6 +171,8 @@ def categories(key):
         return list(ENSO_CATS)
     if kind == "mjo":
         return list(MJO_CATS)
+    if kind == "enso3":
+        return list(ENSO3_CATS)
     if kind == "qbo":
         return list(QBO_CATS)
     if kind == "qbop":
@@ -554,6 +560,7 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
 
     def oni():
         ix.values["enso"] = monthly_to_daily(parse_oni(_get(ONI_URL).text))
+        ix.values["enso3"] = ix.values["enso"]
     attempt("enso", oni)
 
     for k, sources in MONTHLY_SOURCES.items():
@@ -709,6 +716,8 @@ def categorize(key, v, thr=0.5):
         out[v >= 0.5] = ENSO_CATS[3]
         out[v >= 1.0] = ENSO_CATS[4]
         return out
+    if info.kind == "enso3":
+        return np.where(v >= 0.5, ENSO3_CATS[2], np.where(v <= -0.5, ENSO3_CATS[0], ENSO3_CATS[1])).astype(object)
     if info.kind == "qbo":
         return np.where(v < 0, "Easterly", "Westerly").astype(object)
     if info.kind == "qbop":
