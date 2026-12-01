@@ -138,7 +138,7 @@ def render(station_scope, refresh_button, phone=False):
                    "and shown as stale instead of carrying an old value forward.")
     st.caption("Standardized indices are in standard deviations from the 1991-2020 normal "
                "for that time of year. Forecast columns show the mean of every model that "
-               "forecasts the index; slow indices (ENSO, PDO, QBO, IOD, SOI, WP) have no "
+               "forecasts the index; slow indices (ENSO, PDO, QBO, SOI, WP) have no "
                "forecast here and are carried forward.")
     missing = {k: v for k, v in ix.errors.items()}
     not_built = [k for k in ("eamt", "npj", "eaj", "jlat") if k not in ix.values]

@@ -8,7 +8,7 @@ Data
            forecasts from the WN2/EPS/AIFS 500 hPa files the wn2 job publishes),
            East Asian mountain torque and Pacific jet indices (ERA5 history from
            build_climate_indices.py, forecasts from the wn2 job).
-  Monthly: ENSO (ONI), SOI, PDO, QBO, IOD (DMI), West Pacific (WP).
+  Monthly: ENSO (ONI), SOI, PDO, QBO, West Pacific (WP).
   Monthly values are spread over every day of their month.
 
 Statistics
@@ -52,7 +52,6 @@ MONTHLY_SOURCES = {
             ("https://psl.noaa.gov/data/correlation/soi.data", "table", None)],
     "wp": [("https://ftp.cpc.ncep.noaa.gov/wd52dg/data/indices/tele_index.nh", "tele", 4),
            ("https://psl.noaa.gov/data/correlation/wp.data", "table", None)],
-    "iod": [("https://psl.noaa.gov/gcos_wgsp/Timeseries/Data/dmi.had.long.data", "table", None)],
     "pdo": [("https://www.ncei.noaa.gov/pub/data/cmb/ersst/v5/index/ersst.v5.pdo.dat", "table", None)],
 }
 DERIVED_URL = BUCKET + "analogs/climate_indices_daily.npz"
@@ -91,9 +90,6 @@ REGISTRY = {i.key: i for i in [
     Info("soi", "SOI", "Tropical", "z", "monthly", "NOAA CPC",
          "Southern Oscillation Index (Tahiti minus Darwin pressure). Negative = El Niño-like.",
          lead="months"),
-    Info("iod", "IOD (DMI)", "Tropical", "raw", "monthly", "NOAA PSL (HadISST, often months behind)",
-         "Indian Ocean Dipole Mode Index, °C. Positive/negative beyond ±0.4 °C.",
-         thr=0.4, units="°C", lead="months"),
     Info("qbo", "QBO (30 hPa)", "Stratosphere", "qbo", "monthly", "NOAA CPC",
          "Quasi-Biennial Oscillation: 30 hPa equatorial zonal wind, m/s. Easterly or westerly.",
          thr=0.0, units="m/s", lead="months"),
@@ -136,7 +132,7 @@ REGISTRY = {i.key: i for i in [
          "Latitude of the strongest 250 hPa wind, 150E-150W. Negative = jet further south.",
          lead="days"),
 ]}
-SLOW = {"enso", "soi", "iod", "qbo", "pdo", "wpo"}
+SLOW = {"enso", "soi", "qbo", "pdo", "wpo"}
 REGISTRY["pdo"] = Info("pdo", "PDO", "Pacific decadal", "z", "monthly", "NOAA NCEI (ERSST v5)",
                        "Pacific Decadal Oscillation.", lead="seasons")
 
