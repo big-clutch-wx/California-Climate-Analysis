@@ -614,11 +614,21 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
             ix.values[key] = d
         attempt(key, monthly)
 
+    def qbo_text(mirror, url, timeout):
+        """The job's bucket copy first (NASA's host often times out from the app), then NASA."""
+        errs = []
+        for u, t in ((BUCKET + "qbo/" + mirror, 30), (url, timeout)):
+            try:
+                return _get(u, t).text
+            except Exception as exc:  # noqa: BLE001
+                errs.append(f"{u.split('/')[2]}: {type(exc).__name__}")
+        raise ValueError("; ".join(errs))
+
     def qbo_nasa():
-        monthly = parse_qbo_monthly(_get(NASA_QBO_MONTHLY, 90).text)
+        monthly = parse_qbo_monthly(qbo_text("monthly.txt", NASA_QBO_MONTHLY, 40))
         daily = None
         try:
-            daily = parse_qbo_daily(_get(NASA_QBO_DAILY, 120).text)
+            daily = parse_qbo_daily(qbo_text("daily.txt", NASA_QBO_DAILY, 40))
         except Exception as exc:  # noqa: BLE001 - the monthly file alone still works
             ix.errors["qbo_daily"] = f"{type(exc).__name__}: {str(exc)[:160]}"
         prof = qbo_profile(monthly, daily)
