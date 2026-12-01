@@ -135,7 +135,8 @@ def render(station_scope, refresh_button, phone=False):
         f14 = osc.state_on(ix, k, today + pd.Timedelta(days=14), thr, mjo_amp)
         if stale:
             f7 = f14 = (None, None, "stale")
-        fc = lambda s, k=k: (f"{s[0]} ({s[1]:+.1f})" if s[0] and s[2].startswith("forecast")  # noqa: E731
+        fc = lambda s, k=k: (f"{s[0]} (amp {s[1]:.1f})" if s[0] and k == "mjo" and s[2].startswith("forecast")  # noqa: E731
+                             else f"{s[0]} ({s[1]:+.1f})" if s[0] and s[2].startswith("forecast")
                              else s[0] if s[0] and k == "qbop" else "")   # the QBO phase already looks ahead
         rows.append({"Index": info.name, "Group": info.group,
                      "Latest": (f"{d:%b %d, %Y}" if d is not None else "") + (" (stale)" if stale else ""),
@@ -152,8 +153,8 @@ def render(station_scope, refresh_button, phone=False):
     st.caption("Standardized indices are in standard deviations from the 1991-2020 normal "
                "for that time of year. Forecast columns show the mean of every model that "
                "forecasts the index; slow indices (ENSO, PDO, QBO, SOI, WP) have no "
-               "forecast here and are carried forward. The MJO has no numeric forecast "
-               "here; its CPC forecast plots are shown below.")
+               "forecast here and are carried forward. MJO forecasts (where the job "
+               "has computed them) are the ensemble-mean phase and amplitude.")
     missing = {k: v for k, v in ix.errors.items()}
     not_built = [k for k in ("eamt", "npj", "eaj", "jlat") if k not in ix.values]
     if missing or not_built:
@@ -175,9 +176,17 @@ def render(station_scope, refresh_button, phone=False):
 
 
     # ---- MJO forecast plots (CPC) --------------------------------------------
-    with st.expander("MJO forecast plots (NOAA Climate Prediction Center)", expanded=True):
-        st.caption("CPC publishes these as pictures, not numbers, so they are shown here but not "
-                   "used in the conditions below. Black: last 40 days observed; yellow: ensemble "
+    with st.expander("MJO forecasts", expanded=True):
+        if getattr(ix, "mjo_fc", None) is not None and len(ix.mjo_fc):
+            mjo_models = sorted(ix.mjo_fc["model"].unique())
+            mk = st.selectbox("Our MJO forecast from", mjo_models, key="osc_mjo_model")
+            st.plotly_chart(_mjo_fig(ix, mk), use_container_width=True)
+            st.caption("Calculated here from the model's own tropical OLR and winds (not bias-corrected, "
+                       "so it can differ from CPC's plots). Dots: ensemble mean by day (red days 1-7, "
+                       "blue 8-14); the number is the day of the month. This forecast feeds the table, "
+                       "the grid outline and Fill conditions.")
+        st.markdown("**NOAA Climate Prediction Center plots**")
+        st.caption("These are pictures, not numbers, so they are not used in the conditions below. Black: last 40 days observed; yellow: ensemble "
                    "members; the line then runs through the ensemble mean. Outside the circle "
                    "(amplitude above 1) the MJO is active.")
         chosen = st.multiselect("Models", list(MJO_PLOTS), default=list(MJO_PLOTS)[:2], key="osc_mjo_plots")
@@ -445,6 +454,44 @@ def _forecast_fig(ix, key, thr):
     fig.update_layout(height=340, margin=dict(l=10, r=10, t=40, b=10),
                       title=f"{info.name}: last 60 days and forecasts (band: 10-90% of members)",
                       yaxis_title="standard deviations", legend=dict(orientation="h", y=-0.2))
+    return fig
+
+
+def _mjo_fig(ix, model):
+    """RMM phase diagram: last 40 observed days, every member, and the ensemble-mean track."""
+    fig = go.Figure()
+    th = np.linspace(0, 2 * np.pi, 120)
+    fig.add_trace(go.Scatter(x=np.cos(th), y=np.sin(th), mode="lines", hoverinfo="skip",
+                             line=dict(color="#718096", width=1), showlegend=False))
+    for xs, ys in (([-4, 4], [-4, 4]), ([-4, 4], [4, -4]), ([-4, 4], [0, 0]), ([0, 0], [-4, 4])):
+        fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", hoverinfo="skip", showlegend=False,
+                                 line=dict(color="#cbd2d9", width=1, dash="dot")))
+    for n, (x, y) in {1: (-3.6, -1.7), 2: (-1.7, -3.6), 3: (1.7, -3.6), 4: (3.6, -1.7),
+                      5: (3.6, 1.7), 6: (1.7, 3.6), 7: (-1.7, 3.6), 8: (-3.6, 1.7)}.items():
+        fig.add_annotation(x=x, y=y, text=str(n), showarrow=False, font=dict(size=14, color="#718096"))
+    if ix.mjo is not None and len(ix.mjo):
+        o = ix.mjo.iloc[-40:]
+        fig.add_trace(go.Scatter(x=o["rmm1"], y=o["rmm2"], mode="lines+markers", name="Observed (BoM)",
+                                 line=dict(color="#1a202c", width=2), marker=dict(size=4),
+                                 text=[f"{d:%b %d}" for d in o.index], hovertemplate="%{text}<extra></extra>"))
+    fc = ix.mjo_fc[ix.mjo_fc["model"] == model].sort_values(["member", "valid"])
+    xs, ys = [], []
+    for _, g in fc.groupby("member"):
+        xs += list(g["rmm1"]) + [None]
+        ys += list(g["rmm2"]) + [None]
+    fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name="Members", hoverinfo="skip",
+                             line=dict(color="rgba(200,170,0,0.35)", width=1)))
+    mean = fc.groupby("valid")[["rmm1", "rmm2"]].mean().reset_index()
+    cols = ["#e53e3e" if i < 7 else "#3182ce" if i < 14 else "#805ad5" for i in range(len(mean))]
+    fig.add_trace(go.Scatter(x=mean["rmm1"], y=mean["rmm2"], mode="lines+markers+text", name="Ensemble mean",
+                             text=[str(d.day) for d in mean["valid"]], textposition="top right",
+                             line=dict(color="#4a5568", width=2), marker=dict(size=7, color=cols),
+                             hovertemplate="%{text}: RMM1 %{x:.2f}, RMM2 %{y:.2f}<extra></extra>"))
+    init = ix.inits.get(("mjo", model))
+    fig.update_layout(height=520, margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.1),
+                      title=f"{model} MJO forecast" + (f", run {init:%b %d %H}Z" if init is not None else ""),
+                      xaxis=dict(range=[-4, 4], title="RMM1", zeroline=False),
+                      yaxis=dict(range=[-4, 4], title="RMM2", scaleanchor="x", zeroline=False))
     return fig
 
 

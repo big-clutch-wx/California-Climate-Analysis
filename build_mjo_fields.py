@@ -9,8 +9,8 @@ Writes mjo_fields_daily.npz:
     u850   [n, 144] m/s
     u200   [n, 144] m/s
     lon    the 144 longitudes (0..357.5)
-Run fit_mjo_projection.py on the result, then upload both files:
-    gcloud storage cp mjo_fields_daily.npz gs://cawn2/analogs/
+Run fit_mjo_projection.py on the result; only the projection file it writes goes to the bucket
+(this fields file stays on your PC, you need it again when you refresh the fit).
 
 SETUP (same as build_climate_indices.py; keep both in the same folder as
 build_z500_archive_arco.py and build_climate_indices.py)
@@ -187,8 +187,7 @@ def main():
     out = {k: v[order] for k, v in out.items()}
     np.savez_compressed(args.out, lon=M.LON, **out)
     d = out["dates"].astype("int64").astype("datetime64[D]")
-    print(f"Wrote {args.out}: {len(d)} days, {d[0]} to {d[-1]}. Upload with:\n"
-          f"  gcloud storage cp {args.out} gs://cawn2/analogs/")
+    print(f"Wrote {args.out}: {len(d)} days, {d[0]} to {d[-1]}. Next: python fit_mjo_projection.py")
 
 
 if __name__ == "__main__":

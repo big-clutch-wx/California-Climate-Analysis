@@ -31,6 +31,7 @@ import pandas as pd
 import requests
 
 import climate_index_defs as defs
+import mjo_defs
 
 UA = {"User-Agent": "Mozilla/5.0 (california-climate-analysis)"}
 BUCKET = "https://storage.googleapis.com/cawn2/"
@@ -56,6 +57,7 @@ MONTHLY_SOURCES = {
 }
 DERIVED_URL = BUCKET + "analogs/climate_indices_daily.npz"
 Z500_MODELS = {"eps": "EPS", "aifs-ens": "AIFS-ENS", "wn2": "WN2", "aifs-single": "AIFS"}
+MJO_MODELS = {"eps": "EPS", "aifs-ens": "AIFS-ENS", "aifs-single": "AIFS"}      # those the job found OLR for
 BASE = (1991, 2020)
 
 ENSO_CATS = ["La Niña (strong, ONI ≤ -1)", "La Niña (weak)", "Neutral",
@@ -471,6 +473,7 @@ class Indices:
     member, value) on the same scale as values; errors: key -> message."""
     values: dict = field(default_factory=dict)
     mjo: pd.DataFrame = None
+    mjo_fc: pd.DataFrame = None       # valid, model, member, rmm1, rmm2 (the job's own RMM forecasts)
     forecasts: dict = field(default_factory=dict)
     inits: dict = field(default_factory=dict)
     errors: dict = field(default_factory=dict)
@@ -557,6 +560,31 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
         ix.mjo = best
         ix.values["mjo"] = best["amp"]
     attempt("mjo", mjo)
+
+    # MJO forecasts the wn2 job computes from ensemble OLR and winds (absent until its projection
+    # file exists; models without OLR are simply missing)
+    def mjo_forecasts():
+        parts = []
+        for model, label in MJO_MODELS.items():
+            try:
+                meta, a = _bucket_npz(f"mjo/{model}/")
+            except Exception:  # noqa: BLE001 - this model has no MJO forecast
+                continue
+            valid = pd.DatetimeIndex(a["valid_days"].astype("int64").astype("datetime64[D]"))
+            nm, nd = a["rmm1"].shape
+            parts.append(pd.DataFrame({
+                "valid": np.tile(valid, nm), "model": label,
+                "member": np.repeat(a["members"], nd),
+                "rmm1": a["rmm1"].ravel(), "rmm2": a["rmm2"].ravel()}))
+            ix.inits[("mjo", label)] = pd.Timestamp(meta["init_utc"]).tz_localize(None)
+        if not parts:
+            raise ValueError("no MJO forecast files in the bucket yet")
+        ix.mjo_fc = pd.concat(parts, ignore_index=True)
+    try:
+        mjo_forecasts()
+    except Exception:  # noqa: BLE001 - optional; the CPC plots still show
+        ix.mjo_fc = None
+
 
     def oni():
         ix.values["enso"] = monthly_to_daily(parse_oni(_get(ONI_URL).text))
@@ -984,12 +1012,31 @@ def forecast_summary(ix, key):
     return out
 
 
+def mjo_forecast_vector(ix, day):
+    """(rmm1, rmm2, [model names]) averaged over members, then models, for one day; or None."""
+    fc = ix.mjo_fc
+    if fc is None or fc.empty:
+        return None
+    hit = fc[fc["valid"] == pd.Timestamp(day).normalize()]
+    if hit.empty:
+        return None
+    per = hit.groupby("model")[["rmm1", "rmm2"]].mean()
+    return float(per["rmm1"].mean()), float(per["rmm2"].mean()), sorted(per.index)
+
+
 def state_on(ix, key, day, thr=0.5, mjo_min_amp=1.0):
     """(category, value, how) for an index on `day`: observed, forecast mean, or persisted."""
     day = pd.Timestamp(day).normalize()
     info = REGISTRY[key]
     if key == "mjo":
-        if ix.mjo is None or ix.mjo.empty:
+        have = ix.mjo is not None and not ix.mjo.empty
+        if not have or ix.mjo.index[-1] < day:
+            fv = mjo_forecast_vector(ix, day)
+            if fv is not None:
+                ph, amp = mjo_defs.phase_amp(fv[0], fv[1])
+                cat = MJO_CATS[0] if amp < mjo_min_amp else f"Phase {int(ph)}"
+                return cat, float(amp), "forecast (" + ", ".join(fv[2]) + ")"
+        if not have:
             return None, None, "missing"
         hit = ix.mjo.loc[:day]
         if hit.empty:
