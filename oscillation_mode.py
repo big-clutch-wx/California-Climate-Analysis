@@ -135,8 +135,8 @@ def render(station_scope, refresh_button, phone=False):
         f14 = osc.state_on(ix, k, today + pd.Timedelta(days=14), thr, mjo_amp)
         if stale:
             f7 = f14 = (None, None, "stale")
-        fc = lambda s: (f"{s[0]} ({s[1]:+.1f})" if s[0] and s[2].startswith("forecast")  # noqa: E731
-                        else "")
+        fc = lambda s, k=k: (f"{s[0]} ({s[1]:+.1f})" if s[0] and s[2].startswith("forecast")  # noqa: E731
+                             else s[0] if s[0] and k == "qbop" else "")   # the QBO phase already looks ahead
         rows.append({"Index": info.name, "Group": info.group,
                      "Latest": (f"{d:%b %d, %Y}" if d is not None else "") + (" (stale)" if stale else ""),
                      "Value": _fmt_value(k, v), "Phase": cat_now,
