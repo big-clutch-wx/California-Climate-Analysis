@@ -131,9 +131,9 @@ REGISTRY = {i.key: i for i in [
          "500 hPa anomaly over 45-60N, 160-135W. Negative = deep Gulf of Alaska low.",
          lead="days"),
     Info("aleu", "Aleutian heights", "North Pacific", "z", "daily",
-         "ERA5 500 hPa archive (WN2/EPS/AIFS forecasts)",
-         "500 hPa anomaly over 45-60N, 180-165W (the archive stops at the dateline, so this is "
-         "the eastern Aleutians). Negative = deep Aleutian low, positive = blocking ridge.",
+         "ERA5 500 hPa (build_z500_west.py) + WN2/EPS/AIFS forecasts",
+         "500 hPa anomaly over 45-60N, 170E-165W. Negative = deep Aleutian low, positive = "
+         "blocking ridge.",
          lead="days"),
     Info("wpo", "West Pacific (WP)", "North Pacific", "z", "monthly", "NOAA CPC",
          "West Pacific teleconnection (monthly).", lead="weeks"),
@@ -490,7 +490,6 @@ Z500_BOXES = {
     "epo": [(+1, 20, 35, -160, -125), (-1, 55, 65, -160, -125)],
     "wcr": [(+1, 35, 50, -130, -115)],
     "goa": [(+1, 45, 60, -160, -135)],
-    "aleu": [(+1, 45, 60, -180, -165)],
 }
 
 
@@ -506,6 +505,39 @@ def z500_box_raw(z, lat, lon, key):
         w = np.cos(np.radians(lat[ys]))[:, None] * np.ones(xs.sum())[None, :]
         total = total + sign * (sub * w).sum(axis=(-2, -1)) / w.sum()
     return total
+
+
+WEST_URL = BUCKET + "analogs/z500_west_daily.npz"
+
+
+def aleu_raw(z, lat, lon, zw, lat_w, lon_w):
+    """Aleutian heights, raw metres: cosine-weighted mean over 45-60N, 170E-165W.
+    The east part (180-165W) comes from the main archive grid z [..., ny, nx]; the west part
+    (170-177.5E) from the separate block zw [..., ny_w, nx_w]. Leading dims must match."""
+    lat = np.asarray(lat, dtype=float)
+    lon = ((np.asarray(lon, dtype=float) + 180.0) % 360.0) - 180.0
+    ys = (lat >= 45 - 1e-6) & (lat <= 60 + 1e-6)
+    xs = (lon >= -180 - 1e-6) & (lon <= -165 + 1e-6)
+    ze = np.asarray(z, dtype=float)[..., ys, :][..., :, xs]
+    we = np.cos(np.radians(lat[ys]))[:, None] * np.ones(xs.sum())[None, :]
+    lat_w = np.asarray(lat_w, dtype=float)
+    zw = np.asarray(zw, dtype=float)
+    ww = np.cos(np.radians(lat_w))[:, None] * np.ones(len(lon_w))[None, :]
+    return ((ze * we).sum(axis=(-2, -1)) + (zw * ww).sum(axis=(-2, -1))) / (we.sum() + ww.sum())
+
+
+def load_aleu_history(arch, west):
+    """Daily raw Aleutian series from the main archive dict and the west-block file dict."""
+    d_e = pd.DatetimeIndex(arch["dates"].astype("int64").astype("datetime64[D]"))
+    d_w = pd.DatetimeIndex(west["dates"].astype("int64").astype("datetime64[D]"))
+    common = d_e.intersection(d_w)
+    if len(common) < 365:
+        raise ValueError("the west block and the main archive share too few days")
+    ie, iw = d_e.get_indexer(common), d_w.get_indexer(common)
+    z = arch["z"][ie].astype(np.float32)
+    z[arch["z"][ie] == -32768] = np.nan
+    raw = aleu_raw(z, arch["lat"], arch["lon"], west["z"][iw], west["lat"], west["lon"])
+    return pd.Series(raw, index=common).dropna()
 
 
 def load_z500_archive_boxes(arch):
@@ -655,6 +687,9 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
             recent["dates"] = d
             for key in Z500_BOXES:
                 recent[key] = pd.Series(z500_box_raw(f["z"], f["lat"], f["lon"], key), index=d)
+            if "zw" in f.files:
+                recent["aleu"] = pd.Series(aleu_raw(f["z"], f["lat"], f["lon"], f["zw"], f["lat_w"], f["lon_w"]),
+                                           index=d).dropna()
             for key in defs.INDEX_KEYS:
                 if key in f.files:
                     recent[key] = pd.Series(f[key].astype(float), index=d).dropna()
@@ -678,6 +713,16 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
                 full = extend(s, key)
                 ix.values[key] = pd.Series(st.z(full.index, full.values), index=full.index)
         attempt("epo", boxes)
+
+        def aleu_hist():
+            with np.load(io.BytesIO(_get(WEST_URL, 90).content)) as f:
+                west = {k: f[k] for k in f.files}
+            s = load_aleu_history(z500_arch, west)
+            st = Standardizer(s.index, s.values, detrend=True)
+            ix.standardizers["aleu"] = st
+            full = extend(s, "aleu")
+            ix.values["aleu"] = pd.Series(st.z(full.index, full.values), index=full.index)
+        attempt("aleu", aleu_hist)
         for model, label in Z500_MODELS.items():
             def z5(model=model, label=label):
                 meta, a = _bucket_npz(f"z500/{model}/")
@@ -689,6 +734,11 @@ def load_all(z500_arch=None, derived_url=DERIVED_URL):
                     zz = np.vstack([ix.standardizers[key].z(valid, row) for row in raw])
                     ix.forecasts.setdefault(key, []).append(_long(zz, valid, label))
                     ix.inits[(key, label)] = pd.Timestamp(meta["init_utc"]).tz_localize(None)
+                if "aleu" in ix.standardizers and "zw" in a:
+                    raw = aleu_raw(a["z"], a["lat"], a["lon"], a["zw"], a["lat_w"], a["lon_w"])
+                    zz = np.vstack([ix.standardizers["aleu"].z(valid, row) for row in raw])
+                    ix.forecasts.setdefault("aleu", []).append(_long(zz, valid, label))
+                    ix.inits[("aleu", label)] = pd.Timestamp(meta["init_utc"]).tz_localize(None)
             attempt(f"z500_{model}", z5)
 
     # Torque and jets: ERA5 history + job forecasts
