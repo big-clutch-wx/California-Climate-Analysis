@@ -24,10 +24,16 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
+import table_image
+
 # Every chart gets Plotly's toolbar with the camera icon always visible: it saves the chart as a
 # PNG (double resolution) for posting on a forum.
 _PLOT_CONFIG = {"displayModeBar": True, "displaylogo": False,
                 "toImageButtonOptions": {"format": "png", "scale": 2, "filename": "california_precip"}}
+
+
+def _table(df, *args, title=None, **kwargs):
+    return table_image.show_table(st, df, *args, title=title, **kwargs)
 
 
 def _plot(fig, *args, **kwargs):
@@ -1904,11 +1910,11 @@ if analysis_mode == "Comparison Mode":
                         ca_table["% Avg"] = ca_table["% Avg"].map(
                             lambda x: f"{x:.1f}%"
                         )
-                    st.dataframe(
+                    _table(
                         ca_table,
                         use_container_width=True,
                         hide_index=True,
-                    )
+                        title="California precipitation")
 
             for region in hydrological_regions:
                 region_data = (
@@ -1944,11 +1950,11 @@ if analysis_mode == "Comparison Mode":
                         lambda x: f"{x:.1f}%"
                     )
 
-                st.dataframe(
+                _table(
                     table,
                     use_container_width=True,
                     hide_index=True,
-                )
+                    title="Precipitation by region")
 
             # ---------------------------------------------------------------
             # XMACIS-style daily precipitation / accumulation chart
@@ -2030,10 +2036,10 @@ if analysis_mode == "Comparison Mode":
                     ]
                     matrix = matrix.reindex(ordered)
 
-                st.dataframe(
+                _table(
                     matrix.round(2),
                     use_container_width=True,
-                )
+                    title="Side-by-side matrix")
 
                 pct_matrix = summary.pivot(
                     index="region",
@@ -2061,14 +2067,14 @@ if analysis_mode == "Comparison Mode":
                         pct_matrix = pct_matrix.reindex(ordered)
 
                     st.subheader("Side-by-Side % Avg Matrix")
-                    st.dataframe(
+                    _table(
                         pct_matrix.round(1),
                         use_container_width=True,
                         column_config={
                             col: st.column_config.NumberColumn(col, format="%.1f%%")
                             for col in pct_matrix.columns
                         },
-                    )
+                        title="Side-by-side % of average matrix")
 
             # ---------------------------------------------------------------
             # Detailed station breakdown
@@ -2175,11 +2181,11 @@ if analysis_mode == "Comparison Mode":
                             f"selected period, sorted by average precipitation."
                         )
     
-                    st.dataframe(
+                    _table(
                         display.reset_index(drop=True),
                         use_container_width=True,
                         hide_index=True,
-                    )
+                        title="Station breakdown")
     
                     csv = display.to_csv(index=False)
                     st.download_button(
@@ -2295,7 +2301,7 @@ elif analysis_mode == "Medium-Range Forecast":
             "date": "Day", "mean": "Cumulative mean (in)", "p10": "Cumulative 10th pct (in)",
             "median": "Cumulative median (in)", "p90": "Cumulative 90th pct (in)",
         })
-        st.dataframe(table.round(2), use_container_width=True, hide_index=True)
+        _table(table.round(2), use_container_width=True, hide_index=True, title="Forecast cumulative precipitation")
 
     def daily_matrix_controls(key, snow=False):
         word = "snow" if snow else "rain"
@@ -2669,7 +2675,7 @@ elif analysis_mode == "Medium-Range Forecast":
                     tshow["Total (in)"] = tshow["Total (in)"].map(lambda v: f"{v:.2f}")
                     for col in ("vs previous run", "vs ~24 h earlier", "vs oldest kept"):
                         tshow[col] = tshow[col].map(lambda v: "–" if pd.isna(v) else f"{v:+.2f}")
-                    st.dataframe(tshow, use_container_width=True, hide_index=True)
+                    _table(tshow, use_container_width=True, hide_index=True, title="Forecast trend by model run")
                     saved_runs = sum(len(trend_data.get("runs", {}).get(m, []))
                                      for m in forecast.TREND_MODELS)
                     shown_runs = sum(len(df) for df in series["models"].values())
@@ -2774,7 +2780,7 @@ elif analysis_mode == "Seasonal Forecast":
                         "Chance wetter": [f"{v:.0f}%" for v in weeks["chance_wetter"]],
                         "Open-Meteo weekly mean (in)": weeks["api_mean_in"].round(2).values,
                     })
-                    st.dataframe(tbl, use_container_width=True, hide_index=True)
+                    _table(tbl, use_container_width=True, hide_index=True, title="EC46 weekly forecast")
                     st.caption(
                         "Totals are built from the 51 members' daily values. Rain is "
                         "skewed, so the mean anomaly can be positive while fewer than "
@@ -2807,7 +2813,7 @@ elif analysis_mode == "Seasonal Forecast":
                         "Anomaly (in)": [f"{v:+.2f}" for v in months["anom_in"]],
                         "% of normal": [f"{v:.0f}%" for v in months["mean_in"] / months["clim_in"] * 100],
                     })
-                    st.dataframe(t5, use_container_width=True, hide_index=True)
+                    _table(t5, use_container_width=True, hide_index=True, title="SEAS5 monthly forecast")
 
 elif analysis_mode == "Short-Range Forecast":
 
@@ -2912,7 +2918,7 @@ elif analysis_mode == "Short-Range Forecast":
     _plot(forecast.fig_sr_hourly(sr_df, compact=sr_phone, what=sr_what),
                     use_container_width=True)
     st.markdown("**Totals by Pacific day (inches)**")
-    st.dataframe(forecast.sr_day_table(sr_df), use_container_width=True)
+    _table(forecast.sr_day_table(sr_df), use_container_width=True, title="Totals by Pacific day (inches)")
     st.caption("* partial day (the run starts or ends partway through it).")
 
 elif analysis_mode == "Oscillations":
@@ -3188,7 +3194,7 @@ elif analysis_mode == "Analog Search":
         _rows["All ensembles"] = _summ(an_all)
         summary = pd.DataFrame(_rows).T
         st.subheader(f"How wet were the analogs? {an_scope}")
-        st.dataframe(summary.round(2), use_container_width=True)
+        _table(summary.round(2), use_container_width=True, title="How wet were the analogs")
         st.caption(
             f"{an_date:%b %d, %Y}, "
             f"{'analog day' if an_ndays == 1 else 'analog day + next 2 days'}. Each member counts "
@@ -3221,7 +3227,7 @@ elif analysis_mode == "Analog Search":
                                "Precip": "Precip (in)", "MJO": "MJO (RMM)"}))
         pk["Mean pattern corr"] = pk["Mean pattern corr"].round(3)
         pk["Precip (in)"] = pk["Precip (in)"].round(2)
-        st.dataframe(pk, use_container_width=True, hide_index=True)
+        _table(pk, use_container_width=True, hide_index=True, title="Most-picked analog dates")
 
         with st.expander("Every member's analogs"):
             det = an_all[["model", "member", "rank", "date_key", "corr", "rmse_m", "MJO",
@@ -3232,7 +3238,7 @@ elif analysis_mode == "Analog Search":
             det["Pattern corr"] = det["Pattern corr"].round(3)
             det["RMSE (m)"] = det["RMSE (m)"].round(1)
             det["Precip (in)"] = det["Precip (in)"].round(2)
-            st.dataframe(det, use_container_width=True, hide_index=True)
+            _table(det, use_container_width=True, hide_index=True, title="Every member's analogs")
             st.download_button("Download member analogs (CSV)", det.to_csv(index=False).encode("utf-8"),
                                file_name="analog_members.csv", mime="text/csv", key="an_ens_csv")
         st.caption("Matching uses 500 hPa only, so it knows nothing about moisture. The precipitation "
@@ -3372,7 +3378,7 @@ elif analysis_mode == "Analog Search":
     if an_outcome:
         show["Precip (in)"] = an_ranked["precip_in"].round(2)
         show["Stations reporting"] = an_ranked["stations"]
-    st.dataframe(show, use_container_width=True, hide_index=True)
+    _table(show, use_container_width=True, hide_index=True, title="Analog search results")
     if an_outcome:
         st.caption(f"Precip (in) is the average over the stations that reported in: {an_scope}. "
                    "The sidebar region selector sets this.")
@@ -3726,11 +3732,11 @@ elif analysis_mode == "Extremes / Records":
                         "Period": frame["period"],
                         "Stations": frame["station_count"].astype(int),
                     })
-                    st.dataframe(
+                    _table(
                         display,
                         use_container_width=True,
                         hide_index=True,
-                    )
+                        title="Wettest and driest periods")
 
                 with left:
                     st.markdown("**Lowest**")
@@ -3823,11 +3829,11 @@ elif analysis_mode == "Extremes / Records":
                 record_table = pd.DataFrame(rows)
 
                 with st.expander("View record summary data"):
-                    st.dataframe(
+                    _table(
                         record_table,
                         use_container_width=True,
                         hide_index=True,
-                    )
+                        title="Extreme records")
 
                     st.download_button(
                         "📥 Download Record Summary (CSV)",

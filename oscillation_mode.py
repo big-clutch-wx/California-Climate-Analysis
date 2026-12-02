@@ -11,6 +11,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import oscillation_glossary
+import table_image
 import oscillations as osc
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -144,7 +145,8 @@ def render(station_scope, refresh_button, phone=False):
                      "Value": _fmt_value(k, v), "Phase": cat_now,
                      "Forecast +7 d": fc(f7), "Forecast +14 d": fc(f14),
                      "Acts over": info.lead, "Source": info.source})
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    table_image.show_table(st, pd.DataFrame(rows), use_container_width=True, hide_index=True,
+                           title="Climate indices: where things stand")
     stale_names = [osc.REGISTRY[k].name for k in avail
                    if osc.is_stale(k, osc.latest(ix, k)[0], today)]
     if stale_names:
@@ -327,10 +329,11 @@ def render(station_scope, refresh_button, phone=False):
             if ep.empty:
                 st.write("No matching days.")
             else:
-                st.dataframe(ep.round({"pct_normal": 0, "window_precip_in": 2}),
-                             use_container_width=True, hide_index=True,
-                             column_config={"pct_normal": "% of normal",
-                                            "window_precip_in": "mean window precip (in)"})
+                table_image.show_table(
+                    st, ep.round({"pct_normal": 0, "window_precip_in": 2}),
+                    use_container_width=True, hide_index=True, title="Matching episodes",
+                    column_config={"pct_normal": "% of normal",
+                                   "window_precip_in": "mean window precip (in)"})
 
     # ---- two-index grid ------------------------------------------------------
     st.subheader("Two indices against each other")
