@@ -545,7 +545,7 @@ def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0):
     if ix.mjo is not None and len(ix.mjo):
         o = ix.mjo.iloc[-40:]
         fig.add_trace(go.Scatter(x=o["rmm1"], y=o["rmm2"], mode="lines+markers", name="Observed (BoM)",
-                                 line=dict(color="#1a202c", width=2), marker=dict(size=4),
+                                 line=dict(color="#4fd1c5", width=2.5), marker=dict(size=5, color="#4fd1c5"),
                                  text=[f"{d:%b %d}" for d in o.index], hovertemplate="%{text}<extra></extra>"))
     fc = ix.mjo_fc[ix.mjo_fc["model"] == model].sort_values(["member", "valid"])
     if show_members:
