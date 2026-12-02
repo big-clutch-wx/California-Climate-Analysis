@@ -2188,7 +2188,8 @@ if analysis_mode == "Comparison Mode":
                         title="Station breakdown")
     
                     csv = display.to_csv(index=False)
-                    st.download_button(
+                    table_image.download_button(
+                        st,
                         "📥 Download Station Breakdown (CSV)",
                         data=csv,
                         file_name="california_comparison_station_breakdown.csv",
@@ -2433,7 +2434,8 @@ elif analysis_mode == "Medium-Range Forecast":
                 + " region-average precipitation in inches for each of the 64 members "
                 "(CONT is the control run). The MEAN row averages the members."
             )
-            st.download_button(
+            table_image.download_button(
+                st,
                 "Download member matrix as CSV",
                 mm.rename(columns=lambda d: d.strftime("%Y-%m-%d")).to_csv(index_label="Member"),
                 file_name=f"wn2_members_{region_name.replace(' ', '_')}_{mm_mode.lower()}.csv",
@@ -2601,7 +2603,8 @@ elif analysis_mode == "Medium-Range Forecast":
             csv_frames.append(m_members.rename(index=lambda i, n=model_name: f"{n} {i}"))
             csv_frames.append(m_mean.rename(index=lambda i, n=model_name: f"{n} {i}"))
         csv_df = pd.concat(csv_frames)
-        st.download_button(
+        table_image.download_button(
+            st,
             "Download member matrix as CSV",
             csv_df.rename(columns=lambda d: d.strftime("%Y-%m-%d")).to_csv(index_label="Member"),
             file_name=f"blend_members_{sp_what}_{point_name.replace(' ', '_').replace(',', '')}_{mm_mode.lower()}.csv",
@@ -3239,7 +3242,7 @@ elif analysis_mode == "Analog Search":
             det["RMSE (m)"] = det["RMSE (m)"].round(1)
             det["Precip (in)"] = det["Precip (in)"].round(2)
             _table(det, use_container_width=True, hide_index=True, title="Every member's analogs")
-            st.download_button("Download member analogs (CSV)", det.to_csv(index=False).encode("utf-8"),
+            table_image.download_button(st, "Download member analogs (CSV)", det.to_csv(index=False).encode("utf-8"),
                                file_name="analog_members.csv", mime="text/csv", key="an_ens_csv")
         st.caption("Matching uses 500 hPa only, so it knows nothing about moisture. The precipitation "
                    "is context for the setups, not a rainfall forecast. Early-record station coverage "
@@ -3382,7 +3385,7 @@ elif analysis_mode == "Analog Search":
     if an_outcome:
         st.caption(f"Precip (in) is the average over the stations that reported in: {an_scope}. "
                    "The sidebar region selector sets this.")
-    st.download_button("Download table (CSV)", show.to_csv(index=False).encode("utf-8"),
+    table_image.download_button(st, "Download table (CSV)", show.to_csv(index=False).encode("utf-8"),
                        file_name="analog_search.csv", mime="text/csv", key="an_csv")
 
     if an_outcome and an_ranked["precip_in"].notna().any():
@@ -3835,7 +3838,8 @@ elif analysis_mode == "Extremes / Records":
                         hide_index=True,
                         title="Extreme records")
 
-                    st.download_button(
+                    table_image.download_button(
+                        st,
                         "📥 Download Record Summary (CSV)",
                         data=record_table.to_csv(index=False),
                         file_name="california_extreme_records.csv",

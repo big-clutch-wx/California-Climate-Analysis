@@ -124,6 +124,18 @@ def _unique_key(st, df, title):
     return f"{base}_{n}"
 
 
+def download_button(st, *args, **kwargs):
+    """st.download_button that does not rerun the app (on_click='ignore', Streamlit 1.43+).
+
+    A normal download button reruns the whole script, which wipes any result that only exists
+    while a Run/Compare button is pressed. Older Streamlit falls back to the normal behaviour.
+    """
+    try:
+        return st.download_button(*args, on_click="ignore", **kwargs)
+    except TypeError:
+        return st.download_button(*args, **kwargs)
+
+
 def show_table(st, df, *args, title=None, subtitle="", png=True, **kwargs):
     """st.dataframe(df, ...) plus a 'Save as image (PNG)' button. title names the picture."""
     st.dataframe(df, *args, **kwargs)
@@ -150,6 +162,6 @@ def show_table(st, df, *args, title=None, subtitle="", png=True, **kwargs):
     key = _unique_key(st, shown, title)
     label = "Save as image (PNG)"
     try:
-        st.download_button(label, make, file_name=f"{fname}.png", mime="image/png", key=key)
+        download_button(st, label, make, file_name=f"{fname}.png", mime="image/png", key=key)
     except Exception:  # noqa: BLE001 - older Streamlit without deferred data
-        st.download_button(label, make(), file_name=f"{fname}.png", mime="image/png", key=key)
+        download_button(st, label, make(), file_name=f"{fname}.png", mime="image/png", key=key)

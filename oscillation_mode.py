@@ -315,7 +315,7 @@ def render(station_scope, refresh_button, phone=False):
     _steps_table(steps)
     st.plotly_chart(_steps_fig(steps), use_container_width=True, config=_PLOT_CONFIG)
     try:
-        st.download_button("Save this result as an image (PNG) to share", key="osc_png",
+        table_image.download_button(st, "Save this result as an image (PNG) to share", key="osc_png",
                            data=_summary_png(steps, scope, window, lag, months or MONTHS, years),
                            file_name="california_oscillation_result.png", mime="image/png",
                            help="A picture of the table and chart above, with the settings written on it, "
