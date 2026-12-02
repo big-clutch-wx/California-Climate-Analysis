@@ -175,7 +175,7 @@ def render(station_scope, refresh_button, phone=False):
     if fc_keys:
         fk = st.selectbox("Forecast to plot", fc_keys,
                           format_func=lambda k: osc.REGISTRY[k].name, key="osc_fc_key")
-        st.plotly_chart(_forecast_fig(ix, fk, thr), use_container_width=True)
+        st.plotly_chart(_forecast_fig(ix, fk, thr), use_container_width=True, config=_PLOT_CONFIG)
 
 
     # ---- outcome data --------------------------------------------------------
@@ -227,7 +227,7 @@ def render(station_scope, refresh_button, phone=False):
                            "or the phase is near normal.")
             st.plotly_chart(_mjo_fig(ix, mk, show_members=show_members, phase_tab=phase_tab, min_amp=mjo_amp,
                                      height=520 if phone else 760),
-                            use_container_width=True)
+                            use_container_width=True, config=_PLOT_CONFIG)
             st.caption("Calculated here from the model's own tropical OLR and winds (not bias-corrected, "
                        "so it can differ from CPC's plots). Dots: ensemble mean by day (red days 1-7, "
                        "blue 8-14, purple after); the number is the day of the month. This forecast feeds "
@@ -311,7 +311,16 @@ def render(station_scope, refresh_button, phone=False):
 
     steps = osc.composite_steps(ix, out, conds, month_nums, years, thr, mjo_amp)
     _steps_table(steps)
-    st.plotly_chart(_steps_fig(steps), use_container_width=True)
+    st.plotly_chart(_steps_fig(steps), use_container_width=True, config=_PLOT_CONFIG)
+    try:
+        st.download_button("Save this result as an image (PNG) to share", key="osc_png",
+                           data=_summary_png(steps, scope, window, lag, months or MONTHS, years),
+                           file_name="california_oscillation_result.png", mime="image/png",
+                           help="A picture of the table and chart above, with the settings written on it, "
+                                "for posting on a forum. Every chart also has a camera icon (top right when "
+                                "you hover) that saves just that chart.")
+    except ImportError:
+        pass
     if conds:
         with st.expander(f"Matching episodes ({steps[-1]['episodes']})"):
             ep = osc.matched_episodes(out, steps[-1]["mask"])
@@ -350,7 +359,7 @@ def render(station_scope, refresh_button, phone=False):
         d_mark = today + pd.Timedelta(days=mark_day)
         sa, sb = (osc.state_on(ix, k, d_mark, thr, mjo_amp) for k in (ka, kb))
         mark = (sa[0], sb[0]) if sa[0] and sb[0] else None
-        st.plotly_chart(_grid_fig(grid, ka, kb, mark), use_container_width=True)
+        st.plotly_chart(_grid_fig(grid, ka, kb, mark), use_container_width=True, config=_PLOT_CONFIG)
         if mark:
             st.caption(f"Outlined, for {d_mark:%b %d}: **{mark[0]}** ({sa[2]}) and **{mark[1]}** "
                        f"({sb[2]}). Indices without a forecast keep their latest value.")
@@ -378,7 +387,7 @@ def render(station_scope, refresh_button, phone=False):
         inter = (ia, ib) if "None" not in (ia, ib) and ia != ib else None
         try:
             tab, r2v, nd, ns = osc.regression(ix, out, reg_keys, month_nums, years, inter)
-            st.plotly_chart(_reg_fig(tab), use_container_width=True)
+            st.plotly_chart(_reg_fig(tab), use_container_width=True, config=_PLOT_CONFIG)
             st.caption(
                 f"Fitted on {nd:,} days in {ns} seasons. Bars: change in precipitation (as % "
                 f"of normal) for a one standard deviation rise in each index, holding the "
@@ -415,6 +424,73 @@ def render(station_scope, refresh_button, phone=False):
 # ---------------------------------------------------------------------------
 # Figures and tables
 # ---------------------------------------------------------------------------
+
+_PLOT_CONFIG = {"displayModeBar": True, "displaylogo": False,
+                "toImageButtonOptions": {"format": "png", "scale": 2, "filename": "california_oscillations"}}
+
+
+def _summary_png(steps, scope, window, lag, months, years):
+    """A shareable picture of the combine-phases result: the table and the bar chart on white."""
+    import io
+    import textwrap
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    n = len(steps)
+    H = 1.0 + 0.5 * (n + 1) + 3.4
+    fig = plt.figure(figsize=(11, H), dpi=160, facecolor="white")
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.5 * (n + 1), 3.2], hspace=0.22, left=0.06, right=0.985,
+                          top=1 - 0.85 / H, bottom=0.55 / H)
+    ax = fig.add_subplot(gs[0]); ax.axis("off")
+    fig.text(0.015, 1 - 0.28 / H, f"{scope} precipitation as % of normal after these conditions",
+             fontsize=13, fontweight="bold", ha="left", va="center")
+    sub = (f"{window}-day window starting {lag} day(s) after each matching day  |  months checked: "
+           f"{', '.join(months)}  |  {years[0]}-{years[1]}")
+    fig.text(0.015, 1 - 0.58 / H, sub, fontsize=8.5, color="#4a5568", ha="left", va="center")
+    head = ["Conditions", "Days", "Episodes", "% of normal", "Windows\nabove normal", "Chance range", "p-value"]
+    rows = []
+    for i, st_ in enumerate(steps):
+        lo, hi = st_["chance_lo"], st_["chance_hi"]
+        rows.append(["\n".join(textwrap.wrap(str(st_["step"]), 58)) or "All days in season",
+                     f"{st_['days']:,}", f"{st_['episodes']}",
+                     "-" if not np.isfinite(st_["pct_normal"]) else f"{st_['pct_normal']:.0f}%",
+                     "-" if not np.isfinite(st_["above_normal_pct"]) else f"{st_['above_normal_pct']:.0f}%",
+                     "" if not np.isfinite(lo) else f"{lo:.0f}-{hi:.0f}%",
+                     "" if not np.isfinite(st_["p_value"]) else f"{st_['p_value']:.2f}"])
+    tb = ax.table(cellText=rows, colLabels=head, cellLoc="center", bbox=[0, 0, 1, 1],
+                  colWidths=[0.46, 0.08, 0.08, 0.10, 0.10, 0.10, 0.08])
+    tb.auto_set_font_size(False); tb.set_fontsize(8.5)
+    for (r, c), cell in tb.get_celld().items():
+        cell.set_edgecolor("#cbd2d9")
+        if r == 0:
+            cell.set_facecolor("#edf2f7"); cell.set_text_props(fontweight="bold")
+        if c == 0 and r > 0:
+            cell.set_text_props(ha="left"); cell._loc = "left"
+    ax2 = fig.add_subplot(gs[1])
+    names = ["All days"] + [f"+{i}" for i in range(1, n)]
+    vals = [st_["pct_normal"] if np.isfinite(st_["pct_normal"]) else 0 for st_ in steps]
+    cols = ["#9aa5b1"] + ["#2b6cb0" if v >= 100 else "#c05621" for v in vals[1:]]
+    cols = [c if i == 0 or steps[i]["episodes"] >= MIN_EPISODES else "#cbd2d9" for i, c in enumerate(cols)]
+    ax2.bar(names, vals, color=cols)
+    for i, st_ in enumerate(steps):
+        if np.isfinite(st_["chance_lo"]):
+            ax2.fill_between([i - 0.42, i + 0.42], st_["chance_lo"], st_["chance_hi"], color="black", alpha=0.10, lw=0)
+        ax2.text(i, vals[i], f"{vals[i]:.0f}%\n{st_['episodes']} ep", ha="center", va="bottom", fontsize=8)
+    ax2.axhline(100, color="#555", ls=":", lw=1)
+    ax2.set_ylabel("% of normal"); ax2.set_ylim(0, max(vals + [110]) * 1.2)
+    for sp in ("top", "right"):
+        ax2.spines[sp].set_visible(False)
+    ax2.set_title("Each added condition (grey band: range expected by chance; pale bars: few episodes)",
+                  fontsize=9, loc="left")
+    fig.text(0.015, 0.012, "caclimateanalysis.streamlit.app  |  Oscillations mode  |  these are historical odds, "
+             "not a forecast", fontsize=7, color="#718096")
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return buf.getvalue()
+
 
 def _steps_table(steps):
     df = pd.DataFrame([{k: v for k, v in s.items() if k != "mask"} for s in steps])
