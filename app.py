@@ -24,6 +24,16 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
+# Every chart gets Plotly's toolbar with the camera icon always visible: it saves the chart as a
+# PNG (double resolution) for posting on a forum.
+_PLOT_CONFIG = {"displayModeBar": True, "displaylogo": False,
+                "toImageButtonOptions": {"format": "png", "scale": 2, "filename": "california_precip"}}
+
+
+def _plot(fig, *args, **kwargs):
+    kwargs["config"] = {**_PLOT_CONFIG, **(kwargs.get("config") or {})}
+    return st.plotly_chart(fig, *args, **kwargs)
+
 
 # ---------------------------------------------------------------------------
 # Page configuration
@@ -707,7 +717,7 @@ def render_xmacis_style_chart(daily_df, station_ids, chart_title, show_normal=Tr
         )
     fig.update_yaxes(showgrid=True)
 
-    st.plotly_chart(
+    _plot(
         fig,
         use_container_width=True,
         config={"displaylogo": False, "scrollZoom": True},
@@ -2374,7 +2384,7 @@ elif analysis_mode == "Medium-Range Forecast":
                 f"Retrieved {fetched_at.strftime('%b %d, %Y %H:%M')} UTC"
             )
 
-            st.plotly_chart(cumulative_fig(summary), use_container_width=True)
+            _plot(cumulative_fig(summary), use_container_width=True)
             show_forecast_table(summary)
 
             # Daily precipitation matrix for this region (chance of rain or median).
@@ -2385,7 +2395,7 @@ elif analysis_mode == "Medium-Range Forecast":
                 metric="chance" if use_chance else "median",
                 threshold_in=threshold_in,
             )
-            st.plotly_chart(
+            _plot(
                 daily_matrix_fig(matrix, use_chance, threshold_in),
                 use_container_width=True,
             )
@@ -2410,7 +2420,7 @@ elif analysis_mode == "Medium-Range Forecast":
             members_only = mm.iloc[:-1].copy()
             members_only.index = ["CONT" if i == "Control" else i for i in members_only.index]
             mean_row = mm.loc[["Mean"]].rename(index={"Mean": "MEAN"})
-            st.plotly_chart(member_plume_fig(members_only, mean_row),
+            _plot(member_plume_fig(members_only, mean_row),
                             use_container_width=True)
             st.caption(
                 mm_mode
@@ -2525,7 +2535,7 @@ elif analysis_mode == "Medium-Range Forecast":
                 "that have them; those days are not part of the blend."
             )
 
-        st.plotly_chart(cumulative_fig(summary, mean_label="Blend mean", what=sp_what),
+        _plot(cumulative_fig(summary, mean_label="Blend mean", what=sp_what),
                         use_container_width=True)
         show_forecast_table(summary)
 
@@ -2536,7 +2546,7 @@ elif analysis_mode == "Medium-Range Forecast":
             metric="chance" if use_chance else "median",
             threshold_in=threshold_in,
         ).loc[["Blend"]]
-        st.plotly_chart(daily_matrix_fig(matrix, use_chance, threshold_in),
+        _plot(daily_matrix_fig(matrix, use_chance, threshold_in),
                         use_container_width=True)
         st.caption(
             "Blend weights each model equally. Each model is read at its nearest "
@@ -2559,7 +2569,7 @@ elif analysis_mode == "Medium-Range Forecast":
         )
 
         st.markdown("**Blend mean**")
-        st.plotly_chart(
+        _plot(
             forecast.fig_mean_strip(
                 blend_mean, mean_font=FONT_MEAN_CELLS, label_font=FONT_MEMBER_LABELS,
                 date_font=FONT_DATE_LABELS, colorbar_font=FONT_COLORBAR,
@@ -2571,7 +2581,7 @@ elif analysis_mode == "Medium-Range Forecast":
             st.markdown(
                 f"**{model_name}** ({len(m_members)} members{run_label(per_model[model_name])})"
             )
-            st.plotly_chart(member_plume_fig(m_members, m_mean), use_container_width=True)
+            _plot(member_plume_fig(m_members, m_mean), use_container_width=True)
 
         st.caption(
             mm_mode + f" {sp_what} in inches for every member of each model "
@@ -2649,7 +2659,7 @@ elif analysis_mode == "Medium-Range Forecast":
                             "point is one model run; the blend uses each model's newest run "
                             "at that time. A run only appears if it covers the whole window."
                         )
-                    st.plotly_chart(
+                    _plot(
                         forecast.fig_trend(series, span, font_size=FONT_CUMULATIVE_CHART,
                                            compact=PHONE_VIEW),
                         use_container_width=True,
@@ -2752,7 +2762,7 @@ elif analysis_mode == "Seasonal Forecast":
                         "Bars show the member mean and the 10th–90th percentile range; "
                         "chance is the share of members above normal."
                     )
-                    st.plotly_chart(forecast.fig_ec46(weeks, compact=seas_phone),
+                    _plot(forecast.fig_ec46(weeks, compact=seas_phone),
                                     use_container_width=True)
                     tbl = pd.DataFrame({
                         "Week of": [f"{d:%b %d}" for d in weeks.index],
@@ -2788,7 +2798,7 @@ elif analysis_mode == "Seasonal Forecast":
                         "ensemble mean for months, so there is no chance-of-wetter figure. "
                         "Skill beyond the first month is low; treat it as a tilt in the odds."
                     )
-                    st.plotly_chart(forecast.fig_seas5(months, compact=seas_phone),
+                    _plot(forecast.fig_seas5(months, compact=seas_phone),
                                     use_container_width=True)
                     t5 = pd.DataFrame({
                         "Month": [f"{d:%b %Y}" for d in months.index],
@@ -2896,10 +2906,10 @@ elif analysis_mode == "Short-Range Forecast":
             sr_note += " The mean here is the average of the five RRFS members."
         st.info(sr_note)
     st.markdown(f"**Accumulated {sr_what}**")
-    st.plotly_chart(forecast.fig_sr_cumulative(sr_df, compact=sr_phone, what=sr_what),
+    _plot(forecast.fig_sr_cumulative(sr_df, compact=sr_phone, what=sr_what),
                     use_container_width=True)
     st.markdown(f"**Hourly {sr_what}**")
-    st.plotly_chart(forecast.fig_sr_hourly(sr_df, compact=sr_phone, what=sr_what),
+    _plot(forecast.fig_sr_hourly(sr_df, compact=sr_phone, what=sr_what),
                     use_container_width=True)
     st.markdown("**Totals by Pacific day (inches)**")
     st.dataframe(forecast.sr_day_table(sr_df), use_container_width=True)
@@ -3197,7 +3207,7 @@ elif analysis_mode == "Analog Search":
         fig.add_hline(y=_thr, line_dash="dot", line_color="gray")
         fig.update_layout(yaxis_title="Precipitation (in)", showlegend=False,
                           height=330 if an_phone else 420, margin=dict(l=10, r=10, t=10, b=10))
-        st.plotly_chart(fig, use_container_width=True)
+        _plot(fig, use_container_width=True)
 
         # ---- most-picked dates ----
         st.subheader("Dates the members picked most")
@@ -3341,7 +3351,7 @@ elif analysis_mode == "Analog Search":
     _outline = list(regions["California"]["polygon"])
     if _outline and _outline[0] != _outline[-1]:
         _outline.append(_outline[0])
-    st.plotly_chart(
+    _plot(
         analogs.fig_pattern_maps(_panels, _lat, _lon, outline=_outline,
                                  ncols=2 if an_phone else 3,
                                  height_per_row=230 if an_phone else 300,
