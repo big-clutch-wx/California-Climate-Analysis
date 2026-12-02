@@ -22,19 +22,34 @@ BUCKET = "https://noaa-cdr-outgoing-longwave-radiation-daily-pds.s3.amazonaws.co
 NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
 
 
-def list_keys():
+def _tag(el):
+    return el.tag.rsplit("}", 1)[-1]
+
+
+def list_keys(verbose=False):
     keys, token = [], None
     while True:
         params = {"list-type": "2", "max-keys": "1000"}
         if token:
             params["continuation-token"] = token
         r = requests.get(BUCKET, params=params, timeout=60)
+        if verbose or r.status_code != 200:
+            print(f"listing request: HTTP {r.status_code}, {len(r.content)} bytes")
         r.raise_for_status()
         root = ET.fromstring(r.content)
-        keys += [(c.find(NS + "Key").text, int(c.find(NS + "Size").text)) for c in root.findall(NS + "Contents")]
-        if root.findtext(NS + "IsTruncated") == "true":
-            token = root.findtext(NS + "NextContinuationToken")
-        else:
+        truncated, token = False, None
+        for el in root:
+            name = _tag(el)
+            if name == "Contents":
+                f = {_tag(c): c.text for c in el}
+                keys.append((f.get("Key", ""), int(f.get("Size") or 0)))
+            elif name == "IsTruncated":
+                truncated = (el.text or "").strip() == "true"
+            elif name == "NextContinuationToken":
+                token = el.text
+        if verbose and not keys:
+            print("response started:", r.text[:500])
+        if not (truncated and token):
             return keys
 
 
@@ -45,11 +60,12 @@ def main():
     ap.add_argument("--out", default="olr_cdr")
     args = ap.parse_args()
 
-    keys = [(k, n) for k, n in list_keys() if k.endswith(".nc")]
+    allkeys = list_keys(verbose=args.list)
+    keys = [(k, n) for k, n in allkeys if k.lower().endswith(".nc")]
     if args.list:
-        for k, n in sorted(keys)[-40:]:
+        print(f"{len(allkeys)} keys in the bucket, {len(keys)} of them .nc")
+        for k, n in sorted(allkeys)[:5] + sorted(keys)[-30:]:
             print(f"{n / 1e6:8.1f} MB  {k}")
-        print(f"{len(keys)} .nc files in the bucket")
         return
     pat = re.compile(r"_s(\d{4})(\d{4})_e(\d{8})\.nc$")
     finals, prelim = [], []
