@@ -958,6 +958,19 @@ def composite_steps(ix, out, conds, months, years, thr=0.5, mjo_min_amp=1.0,
     return rows
 
 
+def mjo_phase_table(ix, out, extras, months, years, thr=0.5, mjo_min_amp=1.0, n_perm=200):
+    """% of normal for each MJO phase 1-8 (amplitude at least mjo_min_amp), optionally only on
+    days that also match every condition in extras ([{key, cats}, ...])."""
+    rows = []
+    for ph in range(1, 9):
+        conds = [c for c in extras if c["cats"]] + [{"key": "mjo", "cats": [f"Phase {ph}"]}]
+        r = composite_steps(ix, out, conds, months, years, thr, mjo_min_amp, n_perm=n_perm)[-1]
+        rows.append({"phase": ph, "days": r["days"], "episodes": r["episodes"],
+                     "pct_normal": r["pct_normal"], "above_normal_pct": r["above_normal_pct"],
+                     "p_value": r["p_value"]})
+    return pd.DataFrame(rows)
+
+
 def matched_episodes(out, mask, gap=3, limit=60):
     """Table of the separate episodes among the matched days."""
     d = np.flatnonzero(mask)

@@ -175,27 +175,6 @@ def render(station_scope, refresh_button, phone=False):
         st.plotly_chart(_forecast_fig(ix, fk, thr), use_container_width=True)
 
 
-    # ---- MJO forecast plots (CPC) --------------------------------------------
-    with st.expander("MJO forecasts", expanded=True):
-        if getattr(ix, "mjo_fc", None) is not None and len(ix.mjo_fc):
-            mjo_models = sorted(ix.mjo_fc["model"].unique())
-            mk = st.selectbox("Our MJO forecast from", mjo_models, key="osc_mjo_model")
-            st.plotly_chart(_mjo_fig(ix, mk), use_container_width=True)
-            st.caption("Calculated here from the model's own tropical OLR and winds (not bias-corrected, "
-                       "so it can differ from CPC's plots). Dots: ensemble mean by day (red days 1-7, "
-                       "blue 8-14); the number is the day of the month. This forecast feeds the table, "
-                       "the grid outline and Fill conditions.")
-        st.markdown("**NOAA Climate Prediction Center plots**")
-        st.caption("These are pictures, not numbers, so they are not used in the conditions below. Black: last 40 days observed; yellow: ensemble "
-                   "members; the line then runs through the ensemble mean. Outside the circle "
-                   "(amplitude above 1) the MJO is active.")
-        chosen = st.multiselect("Models", list(MJO_PLOTS), default=list(MJO_PLOTS)[:2], key="osc_mjo_plots")
-        stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%d%H")[:-1] + "0"
-        cols = st.columns(1 if phone or len(chosen) < 2 else 2)
-        for i, name in enumerate(chosen):
-            with cols[i % len(cols)]:
-                st.image(f"{MJO_PLOT_BASE}{MJO_PLOTS[name]}?t={stamp}", caption=name)
-
     # ---- outcome data --------------------------------------------------------
     ids, scope = station_scope()
     if not ids:
@@ -207,6 +186,60 @@ def render(station_scope, refresh_button, phone=False):
         st.error(f"Could not read precipitation: {exc}")
         st.stop()
     out = osc.make_outcome(daily, lag, window)
+
+    # ---- MJO forecast plots --------------------------------------------------
+    with st.expander("MJO forecasts", expanded=True):
+        if getattr(ix, "mjo_fc", None) is not None and len(ix.mjo_fc):
+            mjo_models = sorted(ix.mjo_fc["model"].unique())
+            o1, o2, o3 = st.columns([2, 1, 2])
+            with o1:
+                mk = st.selectbox("Our MJO forecast from", mjo_models, key="osc_mjo_model")
+            with o2:
+                show_members = st.checkbox("Ensemble members", value=True, key="osc_mjo_members")
+            with o3:
+                shade = st.checkbox("Shade phases by California precipitation", value=False, key="osc_mjo_shade",
+                                    help="Colours each MJO phase by precipitation as % of normal on past days "
+                                         "in that phase (amplitude above the minimum in Settings), with the "
+                                         "same months, years, lag and window as the rest of this page. "
+                                         "Hover a phase for the numbers.")
+            phase_tab = None
+            if shade:
+                extra_keys = st.multiselect("Also require (optional)", [k for k in avail if k != "mjo"],
+                                            format_func=lambda k: osc.REGISTRY[k].name, key="osc_mjo_extra")
+                extras = []
+                for k in extra_keys:
+                    ck = f"osc_mjo_extra_{k}"
+                    opts = osc.categories(k)
+                    if ck in st.session_state:
+                        st.session_state[ck] = [c for c in st.session_state[ck] if c in opts]
+                    cs = st.multiselect(osc.REGISTRY[k].name + " phases", opts, key=ck,
+                                        placeholder="Choose one or more phases")
+                    if cs:
+                        extras.append({"key": k, "cats": list(cs)})
+                phase_tab = osc.mjo_phase_table(ix, out, extras, month_nums, years, thr, mjo_amp)
+                label = " + ".join(f"{osc.REGISTRY[c['key']].name}: {', '.join(c['cats'])}" for c in extras)
+                st.caption(f"Outcome: **{scope}** precipitation, {window} day(s) starting {lag} day(s) later, "
+                           f"as % of normal" + (f", only on days with {label}" if label else "") +
+                           ". Blue = wetter than normal, orange = drier; paler where the sample is small "
+                           "or the phase is near normal.")
+            st.plotly_chart(_mjo_fig(ix, mk, show_members=show_members, phase_tab=phase_tab, min_amp=mjo_amp),
+                            use_container_width=True)
+            st.caption("Calculated here from the model's own tropical OLR and winds (not bias-corrected, "
+                       "so it can differ from CPC's plots). Dots: ensemble mean by day (red days 1-7, "
+                       "blue 8-14, purple after); the number is the day of the month. This forecast feeds "
+                       "the table, the grid outline and Fill conditions.")
+        st.markdown("**NOAA Climate Prediction Center plots**")
+        st.caption("These are pictures, not numbers, so they are not used in the conditions below. Black: last 40 days observed; yellow: ensemble "
+                   "members; the line then runs through the ensemble mean. Outside the circle "
+                   "(amplitude above 1) the MJO is active.")
+        chosen = st.multiselect("Models", list(MJO_PLOTS), default=list(MJO_PLOTS)[:2], key="osc_mjo_plots")
+        stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%d%H")[:-1] + "0"
+        cols = st.columns(1 if phone or len(chosen) < 2 else 2)
+        for i, name in enumerate(chosen):
+            with cols[i % len(cols)]:
+                st.image(f"{MJO_PLOT_BASE}{MJO_PLOTS[name]}?t={stamp}", caption=name)
+
+
 
     # ---- conditions ----------------------------------------------------------
     st.subheader("Combine phases")
@@ -457,35 +490,79 @@ def _forecast_fig(ix, key, thr):
     return fig
 
 
-def _mjo_fig(ix, model):
-    """RMM phase diagram: last 40 observed days, every member, and the ensemble-mean track."""
+def _pct_color(pct, days):
+    """Blue for wetter than normal, orange for drier; paler near 100% and for small samples."""
+    if pct is None or not np.isfinite(pct) or days < 5:
+        return "rgba(160,174,192,0.10)"
+    t = float(np.clip((pct - 100.0) / 50.0, -1, 1))
+    base = (49, 130, 206) if t >= 0 else (221, 107, 32)
+    alpha = 0.10 + 0.30 * abs(t)
+    return f"rgba({base[0]},{base[1]},{base[2]},{alpha:.2f})"
+
+
+# each phase: (angle start, angle end in degrees, outer point at the start, outer point at the end)
+_PHASE_WEDGES = {1: (180, 225, (-4, 0), (-4, -4)), 2: (225, 270, (-4, -4), (0, -4)),
+                 3: (270, 315, (0, -4), (4, -4)), 4: (315, 360, (4, -4), (4, 0)),
+                 5: (0, 45, (4, 0), (4, 4)), 6: (45, 90, (4, 4), (0, 4)),
+                 7: (90, 135, (0, 4), (-4, 4)), 8: (135, 180, (-4, 4), (-4, 0))}
+
+
+def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0):
+    """RMM phase diagram: last 40 observed days, members, the ensemble-mean track, and
+    optionally each phase shaded by precipitation (% of normal)."""
     fig = go.Figure()
+    labels = {1: (-3.6, -1.7), 2: (-1.7, -3.6), 3: (1.7, -3.6), 4: (3.6, -1.7),
+              5: (3.6, 1.7), 6: (1.7, 3.6), 7: (-1.7, 3.6), 8: (-3.6, 1.7)}
+    pct_by_phase = {}
+    if phase_tab is not None:
+        for _, r in phase_tab.iterrows():
+            ph = int(r["phase"])
+            pct_by_phase[ph] = r
+            a0, a1, p0, p1 = _PHASE_WEDGES[ph]
+            th = np.radians(np.linspace(a0, a1, 14))
+            xs = list(min_amp * np.cos(th)) + [p1[0], p0[0]]
+            ys = list(min_amp * np.sin(th)) + [p1[1], p0[1]]
+            pv = r["p_value"]
+            tip = (f"<b>Phase {ph}</b><br>{r['pct_normal']:.0f}% of normal" if np.isfinite(r["pct_normal"])
+                   else f"<b>Phase {ph}</b><br>no matching days")
+            tip += (f"<br>{int(r['days'])} days, {int(r['episodes'])} episodes"
+                    f"<br>above normal on {r['above_normal_pct']:.0f}% of days"
+                    + (f"<br>p = {pv:.2f}" if np.isfinite(pv) else ""))
+            fig.add_trace(go.Scatter(x=xs + [xs[0]], y=ys + [ys[0]], mode="lines", fill="toself",
+                                     fillcolor=_pct_color(r["pct_normal"], r["days"]),
+                                     line=dict(width=0), hoveron="fills", text=tip, hoverinfo="text",
+                                     showlegend=False))
     th = np.linspace(0, 2 * np.pi, 120)
     fig.add_trace(go.Scatter(x=np.cos(th), y=np.sin(th), mode="lines", hoverinfo="skip",
                              line=dict(color="#718096", width=1), showlegend=False))
     for xs, ys in (([-4, 4], [-4, 4]), ([-4, 4], [4, -4]), ([-4, 4], [0, 0]), ([0, 0], [-4, 4])):
         fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", hoverinfo="skip", showlegend=False,
                                  line=dict(color="#cbd2d9", width=1, dash="dot")))
-    for n, (x, y) in {1: (-3.6, -1.7), 2: (-1.7, -3.6), 3: (1.7, -3.6), 4: (3.6, -1.7),
-                      5: (3.6, 1.7), 6: (1.7, 3.6), 7: (-1.7, 3.6), 8: (-3.6, 1.7)}.items():
-        fig.add_annotation(x=x, y=y, text=str(n), showarrow=False, font=dict(size=14, color="#718096"))
+    for n, (x, y) in labels.items():
+        r = pct_by_phase.get(n)
+        txt = f"{n}" if r is None or not np.isfinite(r["pct_normal"]) else f"{n}<br>{r['pct_normal']:.0f}%"
+        fig.add_annotation(x=x, y=y, text=txt, showarrow=False, font=dict(size=14, color="#718096"))
     if ix.mjo is not None and len(ix.mjo):
         o = ix.mjo.iloc[-40:]
         fig.add_trace(go.Scatter(x=o["rmm1"], y=o["rmm2"], mode="lines+markers", name="Observed (BoM)",
                                  line=dict(color="#1a202c", width=2), marker=dict(size=4),
                                  text=[f"{d:%b %d}" for d in o.index], hovertemplate="%{text}<extra></extra>"))
     fc = ix.mjo_fc[ix.mjo_fc["model"] == model].sort_values(["member", "valid"])
-    xs, ys = [], []
-    for _, g in fc.groupby("member"):
-        xs += list(g["rmm1"]) + [None]
-        ys += list(g["rmm2"]) + [None]
-    fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name="Members", hoverinfo="skip",
-                             line=dict(color="rgba(200,170,0,0.35)", width=1)))
+    if show_members:
+        xs, ys = [], []
+        for _, g in fc.groupby("member"):
+            xs += list(g["rmm1"]) + [None]
+            ys += list(g["rmm2"]) + [None]
+        fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name="Members", hoverinfo="skip",
+                                 line=dict(color="rgba(200,170,0,0.35)", width=1)))
     mean = fc.groupby("valid")[["rmm1", "rmm2"]].mean().reset_index()
     cols = ["#e53e3e" if i < 7 else "#3182ce" if i < 14 else "#805ad5" for i in range(len(mean))]
-    fig.add_trace(go.Scatter(x=mean["rmm1"], y=mean["rmm2"], mode="lines+markers+text", name="Ensemble mean",
+    for i in range(len(mean) - 1):                    # each segment takes the colour of the dot it leaves
+        fig.add_trace(go.Scatter(x=mean["rmm1"].iloc[i:i + 2], y=mean["rmm2"].iloc[i:i + 2], mode="lines",
+                                 hoverinfo="skip", showlegend=False, line=dict(color=cols[i], width=2.5)))
+    fig.add_trace(go.Scatter(x=mean["rmm1"], y=mean["rmm2"], mode="markers+text", name="Ensemble mean",
                              text=[str(d.day) for d in mean["valid"]], textposition="top right",
-                             line=dict(color="#4a5568", width=2), marker=dict(size=7, color=cols),
+                             marker=dict(size=7, color=cols),
                              hovertemplate="%{text}: RMM1 %{x:.2f}, RMM2 %{y:.2f}<extra></extra>"))
     init = ix.inits.get(("mjo", model))
     fig.update_layout(height=520, margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.1),
