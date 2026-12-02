@@ -130,6 +130,11 @@ REGISTRY = {i.key: i for i in [
          "ERA5 500 hPa archive (WN2/EPS/AIFS forecasts)",
          "500 hPa anomaly over 45-60N, 160-135W. Negative = deep Gulf of Alaska low.",
          lead="days"),
+    Info("aleu", "Aleutian heights", "North Pacific", "z", "daily",
+         "ERA5 500 hPa archive (WN2/EPS/AIFS forecasts)",
+         "500 hPa anomaly over 45-60N, 180-165W (the archive stops at the dateline, so this is "
+         "the eastern Aleutians). Negative = deep Aleutian low, positive = blocking ridge.",
+         lead="days"),
     Info("wpo", "West Pacific (WP)", "North Pacific", "z", "monthly", "NOAA CPC",
          "West Pacific teleconnection (monthly).", lead="weeks"),
     Info("eamt", "East Asian mountain torque", "Momentum / jet", "z", "daily",
@@ -485,6 +490,7 @@ Z500_BOXES = {
     "epo": [(+1, 20, 35, -160, -125), (-1, 55, 65, -160, -125)],
     "wcr": [(+1, 35, 50, -130, -115)],
     "goa": [(+1, 45, 60, -160, -135)],
+    "aleu": [(+1, 45, 60, -180, -165)],
 }
 
 

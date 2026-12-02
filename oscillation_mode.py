@@ -364,7 +364,7 @@ def render(station_scope, refresh_button, phone=False):
             "- **p-value and chance range**: the condition's day mask is shifted by random "
             "offsets of a year or more and recomputed 400 times. That keeps how long the "
             "phases last. The chance range is the 5-95% spread of those shifted results.\n"
-            "- **EPO, West Coast ridge, Gulf of Alaska** come from the ERA5 500 hPa archive "
+            "- **EPO, West Coast ridge, Gulf of Alaska, Aleutian heights** come from the ERA5 500 hPa archive "
             "used by Analog Search, with the trend removed; their forecasts use the same "
             "boxes on the WN2, EPS, AIFS-ENS and AIFS 500 hPa fields.\n"
             "- **Mountain torque** uses sea-level pressure reduced to the surface and ERA5 "
