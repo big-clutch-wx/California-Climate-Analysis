@@ -519,13 +519,18 @@ def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0, height=7
         for _, r in phase_tab.iterrows():
             ph = int(r["phase"])
             pct_by_phase[ph] = r
-            a0, a1, p0, p1 = _PHASE_WEDGES[ph]
-            th = np.radians(np.linspace(a0, a1, 14))
-            xs = list(min_amp * np.cos(th)) + [p1[0], p0[0]]
-            ys = list(min_amp * np.sin(th)) + [p1[1], p0[1]]
+            name = f"Phase {ph}" if ph else f"Weak MJO (amplitude below {min_amp:g})"
+            if ph:
+                a0, a1, p0, p1 = _PHASE_WEDGES[ph]
+                th = np.radians(np.linspace(a0, a1, 14))
+                xs = list(min_amp * np.cos(th)) + [p1[0], p0[0]]
+                ys = list(min_amp * np.sin(th)) + [p1[1], p0[1]]
+            else:                                    # the circle itself
+                th = np.linspace(0, 2 * np.pi, 80)
+                xs, ys = list(min_amp * np.cos(th)), list(min_amp * np.sin(th))
             pv = r["p_value"]
-            tip = (f"<b>Phase {ph}</b><br>{r['pct_normal']:.0f}% of normal" if np.isfinite(r["pct_normal"])
-                   else f"<b>Phase {ph}</b><br>no matching days")
+            tip = (f"<b>{name}</b><br>{r['pct_normal']:.0f}% of normal" if np.isfinite(r["pct_normal"])
+                   else f"<b>{name}</b><br>no matching days")
             tip += (f"<br>{int(r['days'])} days, {int(r['episodes'])} episodes"
                     f"<br>above normal on {r['above_normal_pct']:.0f}% of days"
                     + (f"<br>p = {pv:.2f}" if np.isfinite(pv) else ""))
@@ -539,6 +544,9 @@ def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0, height=7
     for xs, ys in (([-4, 4], [-4, 4]), ([-4, 4], [4, -4]), ([-4, 4], [0, 0]), ([0, 0], [-4, 4])):
         fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", hoverinfo="skip", showlegend=False,
                                  line=dict(color="#cbd2d9", width=1, dash="dot")))
+    if 0 in pct_by_phase and np.isfinite(pct_by_phase[0]["pct_normal"]):
+        fig.add_annotation(x=0, y=0.5 * min_amp, showarrow=False, font=dict(size=13, color="#a0aec0"),
+                           text=f"Weak<br>{pct_by_phase[0]['pct_normal']:.0f}%")
     for n, (x, y) in labels.items():
         r = pct_by_phase.get(n)
         txt = f"{n}" if r is None or not np.isfinite(r["pct_normal"]) else f"{n}<br>{r['pct_normal']:.0f}%"
