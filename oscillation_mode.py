@@ -490,8 +490,9 @@ def _mjo_fig(ix, model):
     init = ix.inits.get(("mjo", model))
     fig.update_layout(height=520, margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.1),
                       title=f"{model} MJO forecast" + (f", run {init:%b %d %H}Z" if init is not None else ""),
-                      xaxis=dict(range=[-4, 4], title="RMM1", zeroline=False),
-                      yaxis=dict(range=[-4, 4], title="RMM2", scaleanchor="x", zeroline=False))
+                      xaxis=dict(range=[-4, 4], title="RMM1", zeroline=False, constrain="domain"),
+                      yaxis=dict(range=[-4, 4], title="RMM2", scaleanchor="x", zeroline=False,
+                                 constrain="domain"))
     return fig
 
 
