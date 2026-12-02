@@ -1096,7 +1096,11 @@ def mjo_forecast_vector(ix, day):
     fc = ix.mjo_fc
     if fc is None or fc.empty:
         return None
-    hit = fc[fc["valid"] == pd.Timestamp(day).normalize()]
+    day = pd.Timestamp(day).normalize()
+    last = fc["valid"].max()
+    if day > last and (day - last).days <= 1:       # a 12Z run ends a day short of +14: use its last day
+        day = last
+    hit = fc[fc["valid"] == day]
     if hit.empty:
         return None
     per = hit.groupby("model")[["rmm1", "rmm2"]].mean()
@@ -1132,7 +1136,8 @@ def state_on(ix, key, day, thr=0.5, mjo_min_amp=1.0):
         return categorize(key, [v], thr)[0], v, "observed"
     fs = forecast_summary(ix, key)
     if not fs.empty:
-        hit = fs[fs["valid"] == day]
+        fday = fs["valid"].max()
+        hit = fs[fs["valid"] == (fday if day > fday and (day - fday).days <= 1 else day)]
         if not hit.empty:
             v = float(hit["mean"].mean())
             return categorize(key, [v], thr)[0], v, "forecast (" + ", ".join(sorted(hit["model"])) + ")"
