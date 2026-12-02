@@ -66,8 +66,26 @@ def daily_profile(times, da, tdim, latd, lond, year, scale=1.0):
     return out.index, out.to_numpy(dtype="float32")
 
 
+def _to_2p5(vals, lon):
+    """Box-average longitudes on a 1 degree grid onto the 2.5 degree points 0, 2.5, ... 357.5."""
+    lon = np.asarray(lon, dtype=float) % 360
+    order = np.argsort(lon)
+    lon, vals = lon[order], vals[:, order]
+    step = float(np.median(np.diff(lon)))
+    w = np.zeros((M.NLON, len(lon)))
+    for j in range(M.NLON):
+        lo, hi = 2.5 * j - 1.25, 2.5 * j + 1.25
+        for i, c in enumerate(lon):
+            a, b = c - step / 2, c + step / 2
+            for shift in (-360.0, 0.0, 360.0):
+                w[j, i] += max(0.0, min(hi, b + shift) - max(lo, a + shift))
+    w /= w.sum(axis=1, keepdims=True)
+    return vals @ w.T
+
+
 def olr_from_nc(path):
-    """NOAA PSL interpolated daily OLR (2.5 degree grid), 15S-15N mean: (DatetimeIndex, [n, 144])."""
+    """Daily OLR, 15S-15N mean on the 2.5 degree longitudes: (DatetimeIndex, [n, 144]).
+    Takes NOAA PSL's 2.5 degree file or the NCEI OLR Daily CDR (1 degree, files OLR-Daily_*.nc)."""
     import xarray as xr
 
     ds = xr.open_dataset(path)
@@ -77,11 +95,31 @@ def olr_from_nc(path):
     da = da.sel({latn: slice(-15, 15)} if da[latn].values[0] < da[latn].values[-1] else {latn: slice(15, -15)})
     prof = da.mean(latn)
     lon = np.asarray(prof[lonn].values, dtype=float) % 360
-    order = np.argsort(lon)
-    vals = prof.values[:, order]
-    if vals.shape[1] != M.NLON:
-        raise SystemExit(f"OLR file has {vals.shape[1]} longitudes, expected {M.NLON} (2.5 degrees).")
+    if prof.shape[1] == M.NLON:
+        vals = prof.values[:, np.argsort(lon)]
+    elif prof.shape[1] == 360:
+        vals = _to_2p5(prof.values, lon)
+    else:
+        raise SystemExit(f"OLR file {path} has {prof.shape[1]} longitudes, expected {M.NLON} (2.5 degrees) or 360 (1 degree).")
     return pd.DatetimeIndex(prof["time"].values).normalize(), vals.astype("float32")
+
+
+def olr_from_files(paths):
+    """Several OLR files in one series; where files overlap, the later file wins (so list the
+    preliminary file last). Prints the bias between files on their overlap."""
+    parts = [olr_from_nc(p) for p in paths]
+    days, vals = parts[0]
+    for (d2, v2), p in zip(parts[1:], paths[1:]):
+        both = days.intersection(d2)
+        if len(both) > 30:
+            a = vals[days.get_indexer(both)]
+            b = v2[d2.get_indexer(both)]
+            print(f"   overlap with {p}: {len(both)} days, mean difference {np.nanmean(b - a):+.2f} W m-2, "
+                  f"correlation {np.corrcoef(a.ravel(), b.ravel())[0, 1]:.4f}")
+        keep = ~days.isin(d2)
+        days, vals = days[keep].append(d2), np.concatenate([vals[keep], v2])
+    order = np.argsort(days.values)
+    return days[order], vals[order]
 
 
 def main():
@@ -91,7 +129,7 @@ def main():
     ap.add_argument("--end", type=int, default=9999)
     ap.add_argument("--cache", default="era5_mjo_cache")
     ap.add_argument("--out", default="mjo_fields_daily.npz")
-    ap.add_argument("--olr-nc", help="NOAA daily OLR file to use instead of ERA5 thermal radiation")
+    ap.add_argument("--olr-nc", nargs="+", help="NOAA daily OLR file(s) to use instead of ERA5 thermal radiation; several files are joined in order (the later one wins where they overlap)")
     ap.add_argument("--inspect", action="store_true")
     args = ap.parse_args()
 
@@ -122,8 +160,8 @@ def main():
 
     nc = None
     if args.olr_nc:
-        nc = olr_from_nc(args.olr_nc)
-        print(f"OLR from {args.olr_nc}: {nc[0][0].date()} to {nc[0][-1].date()}")
+        nc = olr_from_files(args.olr_nc)
+        print(f"OLR from {', '.join(args.olr_nc)}: {nc[0][0].date()} to {nc[0][-1].date()}")
         last_year = int(min(p_times.year.max(), nc[0].year.max()))
         first = max(args.start, int(p_times.year.min()), int(nc[0].year.min()))
     else:
