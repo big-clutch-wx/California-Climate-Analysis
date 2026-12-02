@@ -222,7 +222,8 @@ def render(station_scope, refresh_button, phone=False):
                            f"as % of normal" + (f", only on days with {label}" if label else "") +
                            ". Blue = wetter than normal, orange = drier; paler where the sample is small "
                            "or the phase is near normal.")
-            st.plotly_chart(_mjo_fig(ix, mk, show_members=show_members, phase_tab=phase_tab, min_amp=mjo_amp),
+            st.plotly_chart(_mjo_fig(ix, mk, show_members=show_members, phase_tab=phase_tab, min_amp=mjo_amp,
+                                     height=520 if phone else 760),
                             use_container_width=True)
             st.caption("Calculated here from the model's own tropical OLR and winds (not bias-corrected, "
                        "so it can differ from CPC's plots). Dots: ensemble mean by day (red days 1-7, "
@@ -507,7 +508,7 @@ _PHASE_WEDGES = {1: (180, 225, (-4, 0), (-4, -4)), 2: (225, 270, (-4, -4), (0, -
                  7: (90, 135, (0, 4), (-4, 4)), 8: (135, 180, (-4, 4), (-4, 0))}
 
 
-def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0):
+def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0, height=760):
     """RMM phase diagram: last 40 observed days, members, the ensemble-mean track, and
     optionally each phase shaded by precipitation (% of normal)."""
     fig = go.Figure()
@@ -565,7 +566,7 @@ def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0):
                              marker=dict(size=7, color=cols),
                              hovertemplate="%{text}: RMM1 %{x:.2f}, RMM2 %{y:.2f}<extra></extra>"))
     init = ix.inits.get(("mjo", model))
-    fig.update_layout(height=520, margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.1),
+    fig.update_layout(height=height, margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.08),
                       title=f"{model} MJO forecast" + (f", run {init:%b %d %H}Z" if init is not None else ""),
                       xaxis=dict(range=[-4, 4], title="RMM1", zeroline=False, constrain="domain"),
                       yaxis=dict(range=[-4, 4], title="RMM2", scaleanchor="x", zeroline=False,
