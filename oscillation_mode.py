@@ -10,6 +10,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+import oscillation_glossary
 import oscillations as osc
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -155,6 +156,8 @@ def render(station_scope, refresh_button, phone=False):
                "forecasts the index; slow indices (ENSO, PDO, QBO, SOI, WP) have no "
                "forecast here and are carried forward. MJO forecasts (where the job "
                "has computed them) are the ensemble-mean phase and amplitude.")
+    with st.expander("Glossary: what each index and phase means"):
+        oscillation_glossary.render(st)
     missing = {k: v for k, v in ix.errors.items()}
     not_built = [k for k in ("eamt", "npj", "eaj", "jlat") if k not in ix.values]
     if missing or not_built:
