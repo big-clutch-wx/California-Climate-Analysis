@@ -550,7 +550,7 @@ def _forecast_fig(ix, key, thr):
     if s is not None and not s.empty:
         recent = s[s.index >= s.index[-1] - pd.Timedelta(days=60)]
         fig.add_trace(go.Scatter(x=recent.index, y=recent.values, name="Observed",
-                                 line=dict(color="#1a202c", width=2)))
+                                 line=dict(color="#4fd1c5", width=3)))
     fs = osc.forecast_summary(ix, key)
     for model, g in fs.groupby("model"):
         g = g.sort_values("valid")
