@@ -21,7 +21,6 @@ SITE = "caclimateanalysis.streamlit.app"
 
 LEVELS = np.arange(-42, 42.1, 3.0)            # anomaly shading edges, dam
 HEIGHT_LEVELS = np.arange(432, 636, 6.0)      # absolute height contours, dam
-STAR = (37.5, -120.0)                         # marker over central California
 
 
 def merc_y(lat):
@@ -80,7 +79,7 @@ def upsample(field, lat, lon, factor=5):
     return out, lat_f, lon_f
 
 
-def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, star=True):
+def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None):
     """One panel on ax. Returns the filled-contour set (for a shared colour bar)."""
     lat = np.asarray(lat, dtype=float)
     lon = np.asarray(lon, dtype=float)
@@ -107,9 +106,6 @@ def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, s
         la0, la1, lo0, lo1 = domain
         ax.plot(merc_x([lo0, lo1, lo1, lo0, lo0]), merc_y([la0, la0, la1, la1, la0]),
                 color="#555555", lw=1.0, ls=(0, (4, 3)))
-    if star:
-        ax.plot(merc_x(STAR[1]), merc_y(STAR[0]), marker="*", ms=11, mfc="black", mec="white", mew=1.0,
-                ls="none", zorder=5)
 
     ax.set_xlim(float(merc_x(lon[0])), float(merc_x(lon[-1])))
     ax.set_ylim(float(merc_y(lat[0])), float(merc_y(lat[-1])))
@@ -153,7 +149,7 @@ def panels_png(panels, lat, lon, ncols=2, domain=None, colorbar_label="", footer
         y0 = H - top - (r + 1) * ph - r * gap_y
         ax = fig.add_axes([x0 / W, y0 / H, pw / W, ph / H])
         cf = draw_map(ax, lat, lon, np.asarray(p["anom"]) / 10.0, np.asarray(p["z"]) / 10.0,
-                      p["title"], p.get("right", ""), domain=domain, star=p.get("star", True))
+                      p["title"], p.get("right", ""), domain=domain)
     if cf is not None:
         cax = fig.add_axes([(W * 0.18) / W, 0.72 / H, (W * 0.64) / W, 0.17 / H])
         cb = fig.colorbar(cf, cax=cax, orientation="horizontal", extend="both",

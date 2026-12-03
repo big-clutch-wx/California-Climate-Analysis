@@ -1,11 +1,11 @@
 """
-scenario_mode.py - Analog Search > "Blend scenarios".
+scenario_mode.py - Analog Search and Scenarios > "Blend scenarios", plus the shared map helper.
 
 Groups every member of the chosen ensembles (EPS, AIFS-ENS, WN2; equal weight per ensemble) into a
 few 500 hPa scenarios for one valid date, draws them as maps, and pairs each scenario with the
 historical days that match it best and how much rain California got on those days.
 
-render() is called from app.py inside the Analog Search mode. The numbers live in scenarios.py and
+render() is called from app.py inside the Analog Search and Scenarios mode. The numbers live in scenarios.py and
 the drawing in scenario_map.py.
 """
 
@@ -24,6 +24,27 @@ def _image(png):
         st.image(png, width="stretch")
     except Exception:  # noqa: BLE001 - older Streamlit
         st.image(png, use_container_width=True)
+
+
+def show_pattern_maps(prep, panels, domain, phone, detrend, footer, key, download_name):
+    """Draw a set of 500 hPa maps in the scenario style and offer them as a PNG.
+
+    panels: list of (title, right_text, anomaly_m, height_m) on the full archive grid of `prep`
+    (a 2.5 degree Prepared). Used by every Analog Search source so the maps look the same.
+    """
+    cbar = "500 mb height anomaly vs ERA5 1991–2020 (dam)" + (", trend removed" if detrend else "")
+
+    @st.cache_data(show_spinner="Drawing the maps...", max_entries=12)
+    def _png(panels, domain, ncols, footer, cbar):
+        return scenario_map.panels_png(
+            [dict(title=t, right=r, anom=a, z=z) for t, r, a, z in panels], prep.lat, prep.lon,
+            ncols=ncols, domain=domain, colorbar_label=cbar, footer=footer)
+
+    png = _png(tuple((t, r, np.asarray(a), np.asarray(z)) for t, r, a, z in panels), tuple(domain),
+               1 if phone else 2, footer, cbar)
+    _image(png)
+    table_image.download_button(st, "Save maps (PNG)", png, file_name=download_name,
+                                mime="image/png", key=key)
 
 
 def _counts_text(counts):
@@ -138,8 +159,8 @@ def render(*, prep_loader, detrend, domain, domain_name, window, sep, by, phone,
                                 file_name=f"blend_scenarios_{date_key}.png", mime="image/png",
                                 key="sc_png_grid")
     st.caption(
-        "Shading is the height anomaly; the lines are the actual 500 mb height in decameters; the "
-        "star marks central California. Percentages are weighted so each ensemble counts equally, "
+        "Shading is the height anomaly; the lines are the actual 500 mb height in decameters. "
+        "Percentages are weighted so each ensemble counts equally, "
         "so they can differ a little from the raw member counts shown on each map. The maps are "
         "smoothed from the 2.5 degree grid.")
 

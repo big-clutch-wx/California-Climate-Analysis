@@ -762,7 +762,7 @@ mode_choice = st.sidebar.radio(
         "Single-Point Forecast (Model Blend)",
         "Seasonal Forecast (SEAS5)",
         "Oscillations",
-        "Analog Search",
+        "Analog Search and Scenarios",
     ],
     index=0,
 )
@@ -2946,7 +2946,7 @@ elif analysis_mode == "Oscillations":
     oscillation_mode.render(osc_station_scope, forecast_refresh_button,
                             phone=looks_like_phone())
 
-elif analysis_mode == "Analog Search":
+elif analysis_mode == "Analog Search and Scenarios":
 
     import numpy as np
 
@@ -2956,7 +2956,7 @@ elif analysis_mode == "Analog Search":
         st.error("analogs.py is missing from the app folder.")
         st.stop()
 
-    st.header("Analog Search (500 hPa)")
+    st.header("Analog Search and Scenarios (500 hPa)")
     st.caption(
         "Finds the days in the ERA5 record (1940 to now) whose 500 hPa height anomaly "
         "pattern is closest to an AIFS forecast, so you can see what happened next in "
@@ -3249,6 +3249,29 @@ elif analysis_mode == "Analog Search":
         pk["Precip (in)"] = pk["Precip (in)"].round(2)
         _table(pk, use_container_width=True, hide_index=True, title="Most-picked analog dates")
 
+        # ---- maps: the blend mean and the most-picked dates, in the scenario style ----
+        st.subheader("Maps")
+        try:
+            import scenarios
+            import scenario_mode
+            _mp, _ = cached_analog_prep(1, an_detrend)
+            _pz, _pa, _pm, _pn, _pw = scenarios.pool_members(_mp, an_runs, an_date)
+            _panels = [(f"Ensemble mean · {len(_pz)} members", " + ".join(an_runs),
+                        (_pw[:, None, None] * _pa).sum(0), (_pw[:, None, None] * _pz).sum(0))]
+            for _, _r in pk.head(5).iterrows():
+                _i = int(np.nonzero(_mp.dates == np.datetime64(pd.Timestamp(_r["Date"]).date(), "D"))[0][0])
+                _bits = [f"{int(_r['Picks'])} picks", f"mean r = {_r['Mean pattern corr']:.2f}"]
+                if pd.notna(_r["Precip (in)"]):
+                    _bits.append(f"{_r['Precip (in)']:.2f} in")
+                _panels.append((f"Most picked · {pd.Timestamp(_r['Date']):%b %d, %Y}", " · ".join(_bits),
+                                _mp.anom[_i].astype(float), scenarios.analog_height(_mp, _i)))
+            scenario_mode.show_pattern_maps(
+                _mp, _panels, an_domain, an_phone, an_detrend,
+                f"Valid {an_date:%a %b %d} 12 UTC · equal weight per ensemble · matched over the dashed box",
+                "an_png_ens_maps", f"ensemble_maps_{an_date:%Y-%m-%d}.png")
+        except Exception as exc:  # noqa: BLE001
+            st.warning(f"Could not draw the maps: {exc}")
+
         with st.expander("Every member's analogs"):
             det = an_all[["model", "member", "rank", "date_key", "corr", "rmse_m", "MJO",
                           "precip_in", "stations"]].rename(columns={
@@ -3362,28 +3385,38 @@ elif analysis_mode == "Analog Search":
     st.caption(
         f"Target: {an_target_name}. Searched {int(np.isfinite(an_prep.anom[:, an_iy[0], an_ix[0]]).sum()):,} "
         f"days, {an_first:%Y} to {an_last:%b %d, %Y}, over {an_domain_name}. "
-        "Colours are 500 hPa height anomalies in decameters, dam (10 m; red high, blue low); the black "
-        "outline is California."
+        "Shading is the 500 hPa height anomaly in decameters (dam; red high, blue low), the lines are "
+        "the actual height, and the dashed box is the area that was matched. The maps use the 2.5 "
+        "degree grid whichever match grid is chosen."
     )
-    _lat = an_prep.lat[an_ys]
-    _lon = an_prep.lon[an_xs]
-    _crop = lambda f: np.asarray(f)[an_ys, an_xs]
-    _panels = [(f"Target: {an_target_name}", _crop(an_target)),
-               (f"Mean of top {len(an_ranked)}",
-                _crop(analogs.composite(an_prep, an_ranked["index"])))]
-    for _, row in an_ranked.iterrows():
-        _panels.append((f"#{row['rank']} {row['date']:%Y-%m-%d}  r={row['corr']:.2f}",
-                        _crop(analogs.analog_field(an_prep, row["index"]))))
-    _outline = list(regions["California"]["polygon"])
-    if _outline and _outline[0] != _outline[-1]:
-        _outline.append(_outline[0])
-    _plot(
-        analogs.fig_pattern_maps(_panels, _lat, _lon, outline=_outline,
-                                 ncols=2 if an_phone else 3,
-                                 height_per_row=230 if an_phone else 300,
-                                 scale=10.0, unit="dam"),
-        use_container_width=True,
-    )
+    try:
+        import scenarios
+        import scenario_mode
+        _mp, _ = cached_analog_prep(1, an_detrend)
+        _idx = [int(i) for i in an_ranked["index"]]
+        _zs = [scenarios.analog_height(_mp, i) for i in _idx]
+        _as = [analogs.analog_field(_mp, i) for i in _idx]
+        if an_source == "AIFS forecast":
+            _tz = an_aifs.field(_mp.lat, _mp.lon, an_date)
+            _ta = analogs.target_from_field(_mp, _tz, an_date)
+        else:
+            _ti = int(np.nonzero(_mp.dates == np.datetime64(an_date.date(), "D"))[0][0])
+            _ta, _tz = _mp.anom[_ti].astype(float), scenarios.analog_height(_mp, _ti)
+        _panels = [(f"Target: {an_target_name}", "", _ta, _tz),
+                   (f"Mean of top {len(_idx)}", "", np.nanmean(_as, axis=0), np.nanmean(_zs, axis=0))]
+        for (_, row), _a, _z in zip(an_ranked.iterrows(), _as, _zs):
+            _bits = [f"r = {row['corr']:.2f}"]
+            if an_outcome and pd.notna(row.get("precip_in", np.nan)):
+                _bits.append(f"{row['precip_in']:.2f} in")
+            if row["MJO"]:
+                _bits.append(f"MJO {row['MJO']}")
+            _panels.append((f"#{int(row['rank'])} · {row['date']:%b %d, %Y}", " · ".join(_bits), _a, _z))
+        scenario_mode.show_pattern_maps(
+            _mp, _panels, an_domain, an_phone, an_detrend,
+            f"Target: {an_target_name} · matched over the dashed box ({an_domain_name})",
+            "an_png_maps", f"analog_maps_{an_date:%Y-%m-%d}.png")
+    except Exception as exc:  # noqa: BLE001
+        st.warning(f"Could not draw the maps: {exc}")
 
     # ---- table ---------------------------------------------------------
     st.subheader("Closest analogs")
