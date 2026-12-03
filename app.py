@@ -2972,7 +2972,7 @@ elif analysis_mode == "Analog Search":
     c1, c2 = st.columns(2)
     with c1:
         an_source = st.radio("Target pattern",
-                             ["AIFS forecast", "Ensemble members", "A past date"],
+                             ["AIFS forecast", "Ensemble members", "Blend scenarios", "A past date"],
                              key="an_source", horizontal=True)
     with c2:
         an_res = st.radio("Match grid", ["5 degrees (faster)", "2.5 degrees"],
@@ -3076,6 +3076,23 @@ elif analysis_mode == "Analog Search":
     an_xs = slice(an_ix[0], an_ix[-1] + 1)
 
     an_today = pd.Timestamp.now(tz="America/Los_Angeles").tz_localize(None).normalize()
+    # ---- blend scenarios: all ensembles grouped into a few patterns ------
+    if an_source == "Blend scenarios":
+        import scenario_mode
+
+        @st.cache_data(ttl=3600, show_spinner=False)
+        def cached_scenario_run(model, refresh):
+            return analogs.load_member_z500(model)
+
+        scenario_mode.render(
+            prep_loader=cached_analog_prep, detrend=an_detrend, domain=an_domain,
+            domain_name=an_domain_name, window=an_window, sep=an_sep,
+            by="corr" if an_by_label.startswith("Pattern") else "rmse", phone=an_phone,
+            today=an_today, load_run=cached_scenario_run, refresh_button=forecast_refresh_button,
+            mjo=cached_mjo(), outcomes=cached_analog_outcomes, station_scope=an_station_scope,
+            show_precip=an_outcome, table=_table, plot=_plot)
+        st.stop()
+
     # ---- ensemble members: one search per member ------------------------
     if an_source == "Ensemble members":
         import plotly.graph_objects as go
