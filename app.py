@@ -856,18 +856,7 @@ FORECAST_PRESETS = {
 }
 
 
-if analysis_mode == "Comparison Mode":
-    comparison_mode = st.sidebar.radio(
-        "Comparison type:",
-        [
-            "Full Water Years",
-            "Recurring Seasonal Stretch",
-            "Distinct Custom Date Ranges",
-        ],
-        index=0,
-    )
-else:
-    comparison_mode = None
+comparison_mode = None   # set on the main page, under the Comparison Mode heading
 
 st.sidebar.markdown("---")
 
@@ -1337,6 +1326,16 @@ def run_lightweight_rolling_records(
 if analysis_mode == "Comparison Mode":
 
     st.header("Comparison Mode")
+
+    comparison_mode = st.radio(
+        "Comparison type:",
+        [
+            "Full Water Years",
+            "Recurring Seasonal Stretch",
+            "Distinct Custom Date Ranges",
+        ],
+        index=0,
+    )
 
     if comparison_mode == "Full Water Years":
         st.markdown(
