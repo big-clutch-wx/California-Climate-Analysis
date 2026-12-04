@@ -559,6 +559,31 @@ def _bucket_npz(path, timeout=60):
     return meta, arrs
 
 
+def mjo_earlier_runs(label, newest_init, n=4, max_back_h=96):
+    """Ensemble-mean RMM tracks of up to n runs before newest_init for one MJO model.
+
+    Probes mjo/<key>/runs/<YYYYMMDD_HH>z.npz going back 6 hours at a time. Returns a list of
+    (init Timestamp, DataFrame with valid, rmm1, rmm2, amp), newest first.
+    """
+    key = next(k for k, v in MJO_MODELS.items() if v == label)
+    out = []
+    t = pd.Timestamp(newest_init) - pd.Timedelta(hours=6)
+    stop = pd.Timestamp(newest_init) - pd.Timedelta(hours=max_back_h)
+    while t >= stop and len(out) < n:
+        try:
+            r = requests.get(f"{BUCKET}mjo/{key}/runs/{t:%Y%m%d_%H}z.npz", timeout=30)
+            if r.status_code == 200:
+                with np.load(io.BytesIO(r.content)) as f:
+                    valid = pd.DatetimeIndex(f["valid_days"].astype("int64").astype("datetime64[D]"))
+                    m1, m2 = f["rmm1"].mean(axis=0), f["rmm2"].mean(axis=0)
+                out.append((t, pd.DataFrame({"valid": valid, "rmm1": m1, "rmm2": m2,
+                                             "amp": np.hypot(m1, m2)})))
+        except requests.RequestException:
+            pass
+        t -= pd.Timedelta(hours=6)
+    return out
+
+
 def load_all(z500_arch=None, derived_url=DERIVED_URL):
     """Fetch every index. Never raises: failures go into Indices.errors."""
     ix = Indices()
