@@ -20,6 +20,7 @@ MAP_LINES = APP_DIR / "assets" / "map_lines.npz"
 SITE = "caclimateanalysis.streamlit.app"
 
 LEVELS = np.arange(-42, 42.1, 3.0)            # anomaly shading edges, dam
+FINE_LEVELS = np.arange(-21, 21.1, 1.5)       # for averages over many days, which are weaker
 HEIGHT_LEVELS = np.arange(432, 636, 6.0)      # absolute height contours, dam
 
 
@@ -40,18 +41,18 @@ def _lines():
         return {}
 
 
-def _colormap():
+def _colormap(levels=LEVELS):
     """Blue-white-red with a white band around zero; grey/purple extremes like a height-anomaly chart."""
     from matplotlib import colormaps
     base = colormaps["RdBu_r"]
-    n = len(LEVELS) - 1
+    n = len(levels) - 1
     cols = [base(0.04 + 0.92 * (i + 0.5) / n) for i in range(n)]
     mid = n // 2
     cols[mid] = (1, 1, 1, 1)                  # the (-3, 3) band stays white
     cmap = ListedColormap(cols)
     cmap.set_under("#4a2d6b")
     cmap.set_over("#6b1d4f")
-    return cmap, BoundaryNorm(LEVELS, cmap.N)
+    return cmap, BoundaryNorm(levels, cmap.N)
 
 
 def _cubic_matrix(n_in, factor):
@@ -79,15 +80,15 @@ def upsample(field, lat, lon, factor=5):
     return out, lat_f, lon_f
 
 
-def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None):
+def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, levels=LEVELS):
     """One panel on ax. Returns the filled-contour set (for a shared colour bar)."""
     lat = np.asarray(lat, dtype=float)
     lon = np.asarray(lon, dtype=float)
-    cmap, norm = _colormap()
+    cmap, norm = _colormap(levels)
     a, la, lo = upsample(anom_dam, lat, lon)
     z, _, _ = upsample(z_dam, lat, lon)
     X, Y = np.meshgrid(merc_x(lo), merc_y(la))
-    cf = ax.contourf(X, Y, a, levels=LEVELS, cmap=cmap, norm=norm, extend="both", antialiased=True)
+    cf = ax.contourf(X, Y, a, levels=levels, cmap=cmap, norm=norm, extend="both", antialiased=True)
 
     lines = _lines()
     for key, lw, col in (("states", 0.35, "#444444"), ("countries", 0.6, "#222222"),
@@ -124,7 +125,8 @@ def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None):
     return cf
 
 
-def panels_png(panels, lat, lon, ncols=2, domain=None, colorbar_label="", footer="", panel_w=7.1):
+def panels_png(panels, lat, lon, ncols=2, domain=None, colorbar_label="", footer="", panel_w=7.1,
+               levels=LEVELS):
     """A grid of maps in one PNG (bytes).
 
     panels: list of dicts with anom (m), z (m), title, right (optional text). Fields are in metres;
@@ -149,11 +151,11 @@ def panels_png(panels, lat, lon, ncols=2, domain=None, colorbar_label="", footer
         y0 = H - top - (r + 1) * ph - r * gap_y
         ax = fig.add_axes([x0 / W, y0 / H, pw / W, ph / H])
         cf = draw_map(ax, lat, lon, np.asarray(p["anom"]) / 10.0, np.asarray(p["z"]) / 10.0,
-                      p["title"], p.get("right", ""), domain=domain)
+                      p["title"], p.get("right", ""), domain=domain, levels=levels)
     if cf is not None:
         cax = fig.add_axes([(W * 0.18) / W, 0.72 / H, (W * 0.64) / W, 0.17 / H])
         cb = fig.colorbar(cf, cax=cax, orientation="horizontal", extend="both",
-                          ticks=np.arange(-42, 43, 6))
+                          ticks=levels[::2])
         cb.ax.tick_params(labelsize=8, length=2)
         cb.set_label(colorbar_label, fontsize=9)
     if footer:

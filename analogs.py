@@ -323,6 +323,21 @@ class MemberZ500:
         return self.z[:, where[0]][:, iy][:, :, ix].astype("float64")
 
 
+def _parse_member_file(model, content, init):
+    with np.load(io.BytesIO(content)) as f:
+        z, lat, lon = f["z"], f["lat"], f["lon"]
+        days = pd.to_datetime(f["valid_days"].astype("int64"), unit="D")
+    if z.ndim == 3:
+        z = z[None]
+    if z.ndim != 4 or z.shape[1] != len(days):
+        raise RuntimeError(f"The {model} file has an unexpected shape {z.shape}; expected "
+                           "[member, day, lat, lon].")
+    return MemberZ500(model=model, z=z.astype("float32"), lat=np.asarray(lat, "float64"),
+                      lon=np.asarray(lon, "float64"), days=pd.DatetimeIndex(days),
+                      init=pd.Timestamp(init).tz_localize(None) if pd.Timestamp(init).tzinfo
+                      else pd.Timestamp(init))
+
+
 def load_member_z500(model):
     """Newest member file for 'WN2', 'EPS' or 'AIFS-ENS' from the bucket (z500/<folder>/latest.json).
 
@@ -342,17 +357,20 @@ def load_member_z500(model):
         resp.raise_for_status()
     except requests.RequestException as exc:
         raise RuntimeError(f"Could not reach the {model} file in the bucket ({type(exc).__name__}).") from None
-    with np.load(io.BytesIO(resp.content)) as f:
-        z, lat, lon = f["z"], f["lat"], f["lon"]
-        days = pd.to_datetime(f["valid_days"].astype("int64"), unit="D")
-    if z.ndim == 3:
-        z = z[None]
-    if z.ndim != 4 or z.shape[1] != len(days):
-        raise RuntimeError(f"The {model} file has an unexpected shape {z.shape}; expected "
-                           "[member, day, lat, lon].")
-    return MemberZ500(model=model, z=z.astype("float32"), lat=np.asarray(lat, "float64"),
-                      lon=np.asarray(lon, "float64"), days=pd.DatetimeIndex(days),
-                      init=pd.Timestamp(meta["init_utc"]).tz_localize(None))
+    return _parse_member_file(model, resp.content, meta["init_utc"])
+
+
+def load_member_z500_run(model, init):
+    """One earlier run of a member file (z500/<folder>/runs/<YYYYMMDD_HH>z.npz). None if missing."""
+    folder = MEMBER_MODELS[model]
+    init = pd.Timestamp(init)
+    try:
+        resp = requests.get(f"{Z500_BASE}{folder}/runs/{init:%Y%m%d_%H}z.npz", timeout=120)
+    except requests.RequestException:
+        return None
+    if resp.status_code != 200:
+        return None
+    return _parse_member_file(model, resp.content, init)
 
 
 def rank_members(prep, member_fields, domain, n=3, window_days=183, target_date=None,

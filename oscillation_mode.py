@@ -230,10 +230,12 @@ def render(station_scope, refresh_button, phone=False):
             st.plotly_chart(_mjo_fig(ix, mk, show_members=show_members, phase_tab=phase_tab, min_amp=mjo_amp,
                                      height=520 if phone else 760),
                             use_container_width=True, config=_PLOT_CONFIG)
-            st.caption("Calculated here from the model's own tropical OLR and winds (not bias-corrected, "
-                       "so it can differ from CPC's plots). Dots: ensemble mean by day (red days 1-7, "
-                       "blue 8-14, purple after); the number is the day of the month. This forecast feeds "
-                       "the table, the grid outline and Fill conditions.")
+            st.caption("Calculated here from the model's own tropical OLR and winds, without CPC's bias "
+                       "correction, so it can differ from CPC's plots. The 120-day mean in the calculation "
+                       "is kept current from the daily ECMWF analyses. A run that starts at 12 UTC takes "
+                       "its first day from the same model's 00 UTC run. Dots: ensemble mean by day (red "
+                       "days 1-7, blue 8-14, purple after); the number is the day of the month. This "
+                       "forecast feeds the table, the grid outline and Fill conditions.")
         st.markdown("**NOAA Climate Prediction Center plots**")
         st.caption("These are pictures, not numbers, so they are not used in the conditions below. Black: last 40 days observed; yellow: ensemble "
                    "members; the line then runs through the ensemble mean. Outside the circle "
@@ -323,6 +325,8 @@ def render(station_scope, refresh_button, phone=False):
                                 "you hover) that saves just that chart.")
     except ImportError:
         pass
+    if conds:
+        _pattern_maps(out, steps[-1]["mask"], steps[-1]["episodes"], lag, window, phone, scope)
     if conds:
         with st.expander(f"Matching episodes ({steps[-1]['episodes']})"):
             ep = osc.matched_episodes(out, steps[-1]["mask"])
@@ -516,6 +520,47 @@ def _steps_table(steps):
             "p_value": st.column_config.NumberColumn("p-value", format="%.2f"),
         })
 
+
+
+@st.cache_resource(show_spinner="Loading the ERA5 500 hPa archive...")
+def _z500_prep():
+    import analogs
+    arch, _ = analogs.load_archive()
+    return analogs.prepare(arch, stride=1, detrend=True)
+
+
+def _pattern_maps(out, mask, n_episodes, lag, window, phone, scope):
+    """Average 500 hPa pattern on the matching days and during the outcome window after them."""
+    import scenario_mode
+    import scenarios
+
+    st.markdown("**The 500 hPa pattern on those days**")
+    try:
+        prep = _z500_prep()
+    except Exception as exc:  # noqa: BLE001
+        st.caption(f"The 500 hPa archive is not available here ({exc}).")
+        return
+    days = pd.DatetimeIndex(out.days[np.asarray(mask, dtype=bool)])
+    on = scenarios.archive_indices(prep, days)
+    shifted = days.repeat(window) + pd.to_timedelta(np.tile(np.arange(lag, lag + window), len(days)), unit="D")
+    after = scenarios.archive_indices(prep, shifted)
+    if len(on) < 5:
+        st.caption("Too few matching days in the 500 hPa archive (1940 on) to draw a pattern.")
+        return
+    a0, z0 = scenarios.composite(prep, on)
+    a1, z1 = scenarios.composite(prep, after)
+    when = (f"days {lag}-{lag + window - 1} after" if window > 1 else f"day {lag} after")
+    panels = [(f"On the matching days · {len(on):,} days", f"{n_episodes} episodes", a0, z0),
+              (f"Outcome window · {when}", f"{len(after):,} day-samples", a1, z1)]
+    scenario_mode.show_pattern_maps(
+        prep, panels, None, phone, True,
+        f"Average of ERA5 12 UTC 500 hPa on the days matching every condition, and over the outcome window "
+        f"used for {scope} precipitation",
+        "osc_png_maps", "oscillation_pattern.png", fine=True)
+    st.caption("Shading is the average height anomaly (dam, on a finer scale than the analog maps), the lines "
+               "the average height. An average over "
+               "many days is weaker than any single day, so even a few decameters is a clear signal when "
+               "the sample is large; with only a few episodes it is mostly noise.")
 
 def _steps_fig(steps):
     names = ["All days"] + [f"+{i}" for i in range(1, len(steps))]

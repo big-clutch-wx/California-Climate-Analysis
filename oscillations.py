@@ -57,7 +57,7 @@ MONTHLY_SOURCES = {
 }
 DERIVED_URL = BUCKET + "analogs/climate_indices_daily.npz"
 Z500_MODELS = {"eps": "EPS", "aifs-ens": "AIFS-ENS", "wn2": "WN2", "aifs-single": "AIFS"}
-MJO_MODELS = {"eps": "EPS", "aifs-ens": "AIFS-ENS", "aifs-single": "AIFS"}      # those the job found OLR for
+MJO_MODELS = {"eps": "EPS", "gefs": "GEFS", "aifs-ens": "AIFS-ENS", "aifs-single": "AIFS"}      # those the job found OLR for
 BASE = (1991, 2020)
 
 ENSO_CATS = ["La Niña (strong, ONI ≤ -1)", "La Niña (weak)", "Neutral",

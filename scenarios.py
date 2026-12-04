@@ -54,6 +54,7 @@ class ScenarioSet:
     member_no: np.ndarray = None       # member number inside its model
     label_of: np.ndarray = None        # scenario index of each pooled member
     detrended: bool = True
+    weight: np.ndarray = None          # weight of each pooled member (each model sums to 1/n_models)
 
     @property
     def n_total(self):
@@ -89,6 +90,15 @@ def pool_members(prep, runs, date):
         sel = model_of == name
         w[sel] = 1.0 / sel.sum()
     return (np.array(zs), np.array(anoms), model_of, np.array(member_no), w / w.sum())
+
+
+def _features(prep, anom, domain):
+    """Anomaly maps [N, ny, nx] -> rows of the matching domain, area-weighted (sqrt cos lat)."""
+    iy, ix = analogs.domain_slices(prep, domain)
+    ys, xs = slice(iy[0], iy[-1] + 1), slice(ix[0], ix[-1] + 1)
+    coslat = np.cos(np.deg2rad(prep.lat[ys]))[:, None] * np.ones((1, xs.stop - xs.start))
+    area = np.sqrt(coslat / coslat.mean()).reshape(-1)
+    return anom[:, ys, xs].reshape(len(anom), -1) * area
 
 
 def weighted_kmeans(X, w, k, n_init=40, iters=100, seed=7):
@@ -131,11 +141,7 @@ def weighted_kmeans(X, w, k, n_init=40, iters=100, seed=7):
 def make_scenarios(prep, runs, date, domain, k=5, seed=7):
     """Cluster the pooled members into k scenarios. See the module docstring."""
     z, anom, model_of, member_no, w = pool_members(prep, runs, date)
-    iy, ix = analogs.domain_slices(prep, domain)
-    ys, xs = slice(iy[0], iy[-1] + 1), slice(ix[0], ix[-1] + 1)
-    coslat = np.cos(np.deg2rad(prep.lat[ys]))[:, None] * np.ones((1, xs.stop - xs.start))
-    area = np.sqrt(coslat / coslat.mean()).reshape(-1)
-    X = anom[:, ys, xs].reshape(len(anom), -1) * area
+    X = _features(prep, anom, domain)
 
     k = max(1, min(int(k), len(X)))
     lab, _ = weighted_kmeans(X, w, k, seed=seed)
@@ -152,7 +158,8 @@ def make_scenarios(prep, runs, date, domain, k=5, seed=7):
         n_models={n: int((model_of == n).sum()) for n in names},
         inits={n: runs[n].init for n in names},
         mean_anom=(w[:, None, None] * anom).sum(0), mean_z=(w[:, None, None] * z).sum(0),
-        model_of=model_of, member_no=member_no, label_of=lab, detrended=prep.trend is not None)
+        model_of=model_of, member_no=member_no, label_of=lab, detrended=prep.trend is not None,
+        weight=w)
     for new in range(len(order)):
         m = lab == new
         wm = w[m] / w[m].sum()
@@ -188,3 +195,99 @@ def analog_height(prep, index):
         icpt, slope = prep.trend
         out = out + (icpt + slope * analogs._year_frac(d)[0]).reshape(out.shape)
     return out
+
+
+def composite(prep, indices):
+    """Mean anomaly and mean absolute height (m) over archive days `indices` (vectorized)."""
+    idx = np.asarray(indices, dtype=int)
+    if not len(idx):
+        raise ValueError("no days to average")
+    anom = np.nanmean(prep.anom[idx].astype(float), axis=0)
+    d = prep.dates[idx]
+    clim = (analogs._design(d, (prep.coef.shape[0] - 1) // 2) @ prep.coef).mean(axis=0)
+    out = anom + clim.reshape(anom.shape)
+    if prep.trend is not None:
+        icpt, slope = prep.trend
+        out = out + (icpt + slope * analogs._year_frac(d).mean()).reshape(anom.shape)
+    return anom, out
+
+
+def archive_indices(prep, dates):
+    """Positions in the archive of the given dates (those it has)."""
+    want = np.asarray(pd.DatetimeIndex(dates).values.astype("datetime64[D]"))
+    have = np.asarray(prep.dates, dtype="datetime64[D]")
+    pos = np.searchsorted(have, want)
+    ok = (pos < len(have)) & (have[np.minimum(pos, len(have) - 1)] == want)
+    return pos[ok]
+
+
+
+# ---------------------------------------------------------------------------
+# Earlier runs measured against today's scenarios
+# ---------------------------------------------------------------------------
+
+def assign_shares(prep, ss, runs, date):
+    """Share of `runs` (an earlier set of runs) closest to each of today's scenarios.
+
+    Each earlier member goes to the scenario whose average map it is nearest, in the same
+    area-weighted anomaly space the scenarios were found in. Each ensemble counts equally.
+    Returns (shares {label: fraction}, number of members).
+    """
+    z, anom, model_of, member_no, w = pool_members(prep, runs, date)
+    X = _features(prep, anom, ss.domain)
+    C = _features(prep, np.array([sc.anom for sc in ss.scenarios]), ss.domain)
+    lab = ((X[:, None, :] - C[None]) ** 2).sum(2).argmin(1)
+    return {sc.label: float(w[lab == j].sum()) for j, sc in enumerate(ss.scenarios)}, len(X)
+
+
+# ---------------------------------------------------------------------------
+# The members' own precipitation
+# ---------------------------------------------------------------------------
+
+def member_precip(ss, cubes, mask_fn, start, hours):
+    """Each pooled member's precipitation total (inches) over [start, start + hours] (UTC).
+
+    cubes: {model: (cube dict, init Timestamp)} with the published precipitation cube of the
+    same run as the 500 hPa file (precip [member, window, lat, lon] in 1/scale mm per 6 h window
+    ending at init + lead_hours). mask_fn(lat, lon) -> bool [ny, nx] picks the grid points to
+    average. Returns (values [N] with NaN where a model has no cube, notes {model: text}).
+    """
+    vals = np.full(len(ss.model_of), np.nan)
+    notes = {}
+    start = pd.Timestamp(start)
+    for model in ss.models:
+        rows = np.flatnonzero(ss.model_of == model)
+        if model not in cubes:
+            notes[model] = "no precipitation file for this run"
+            continue
+        cube, init = cubes[model]
+        p = cube["precip"]
+        if p.shape[0] < int(ss.member_no[rows].max()):
+            notes[model] = (f"the precipitation file has {p.shape[0]} members and the 500 hPa file "
+                            f"{int(ss.member_no[rows].max())}, so they cannot be paired")
+            continue
+        ends = pd.Timestamp(init) + pd.to_timedelta(cube["lead_hours"].astype(int), unit="h")
+        sel = (ends > start) & (ends <= start + pd.Timedelta(hours=hours))
+        if sel.sum() * 6 < hours:
+            notes[model] = "the run does not reach the end of the window"
+            continue
+        mask = mask_fn(np.asarray(cube["lat"], float), np.asarray(cube["lon"], float))
+        if not mask.any():
+            notes[model] = "no grid points inside the area"
+            continue
+        tot = p[:, sel].astype("float64").sum(axis=1) / float(cube["scale"])        # [member, lat, lon] mm
+        area = tot[:, mask].mean(axis=1) / 25.4
+        vals[rows] = area[ss.member_no[rows] - 1]
+    return vals, notes
+
+
+def weighted_stats(values, weights, thr):
+    """(mean, median, % above thr) with weights; NaN values ignored."""
+    ok = np.isfinite(values)
+    if not ok.any():
+        return np.nan, np.nan, np.nan
+    v, w = values[ok], weights[ok] / weights[ok].sum()
+    order = np.argsort(v)
+    cw = np.cumsum(w[order])
+    med = float(v[order][np.searchsorted(cw, 0.5)])
+    return float((w * v).sum()), med, float(100 * w[v > thr].sum())

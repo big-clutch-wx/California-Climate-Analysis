@@ -3053,6 +3053,22 @@ elif analysis_mode == "Analog Search and Scenarios":
                       if engine.point_in_polygon((m["lat"], m["lon"]), _poly))
         return _ids, "California"
 
+    def an_region_mask(lat, lon):
+        """Grid points (lat x lon axes) inside the sidebar region selection, for model precipitation."""
+        _hydro = [r for r in selected_regions if r != "California"] or ["California"]
+        _lon = np.where(np.asarray(lon, float) > 180, np.asarray(lon, float) - 360, np.asarray(lon, float))
+        _lat = np.asarray(lat, float)
+        _m = np.zeros((len(_lat), len(_lon)), dtype=bool)
+        for _r in _hydro:
+            _poly = regions[_r]["polygon"]
+            _la = [p[0] for p in _poly]
+            _lo = [p[1] for p in _poly]
+            for i in np.flatnonzero((_lat >= min(_la)) & (_lat <= max(_la))):
+                for j in np.flatnonzero((_lon >= min(_lo)) & (_lon <= max(_lo))):
+                    if not _m[i, j] and engine.point_in_polygon((_lat[i], _lon[j]), _poly):
+                        _m[i, j] = True
+        return _m
+
     # ---- the archive ---------------------------------------------------
     @st.cache_resource(show_spinner="Loading the ERA5 500 hPa archive...")
     def cached_analog_prep(stride, detrend):
@@ -3089,7 +3105,8 @@ elif analysis_mode == "Analog Search and Scenarios":
             by="corr" if an_by_label.startswith("Pattern") else "rmse", phone=an_phone,
             today=an_today, load_run=cached_scenario_run, refresh_button=forecast_refresh_button,
             mjo=cached_mjo(), outcomes=cached_analog_outcomes, station_scope=an_station_scope,
-            show_precip=an_outcome, table=_table, plot=_plot)
+            show_precip=an_outcome, table=_table, plot=_plot,
+            region_mask=an_region_mask, load_old_run=analogs.load_member_z500_run)
         st.stop()
 
     # ---- ensemble members: one search per member ------------------------

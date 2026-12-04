@@ -26,7 +26,7 @@ def _image(png):
         st.image(png, use_container_width=True)
 
 
-def show_pattern_maps(prep, panels, domain, phone, detrend, footer, key, download_name):
+def show_pattern_maps(prep, panels, domain, phone, detrend, footer, key, download_name, fine=False):
     """Draw a set of 500 hPa maps in the scenario style and offer them as a PNG.
 
     panels: list of (title, right_text, anomaly_m, height_m) on the full archive grid of `prep`
@@ -35,16 +35,103 @@ def show_pattern_maps(prep, panels, domain, phone, detrend, footer, key, downloa
     cbar = "500 mb height anomaly vs ERA5 1991–2020 (dam)" + (", trend removed" if detrend else "")
 
     @st.cache_data(show_spinner="Drawing the maps...", max_entries=12)
-    def _png(panels, domain, ncols, footer, cbar):
+    def _png(panels, domain, ncols, footer, cbar, fine):
         return scenario_map.panels_png(
             [dict(title=t, right=r, anom=a, z=z) for t, r, a, z in panels], prep.lat, prep.lon,
-            ncols=ncols, domain=domain, colorbar_label=cbar, footer=footer)
+            ncols=ncols, domain=domain, colorbar_label=cbar, footer=footer,
+            levels=scenario_map.FINE_LEVELS if fine else scenario_map.LEVELS)
 
-    png = _png(tuple((t, r, np.asarray(a), np.asarray(z)) for t, r, a, z in panels), tuple(domain),
-               1 if phone else 2, footer, cbar)
+    png = _png(tuple((t, r, np.asarray(a), np.asarray(z)) for t, r, a, z in panels),
+               tuple(domain) if domain is not None else None,
+               1 if phone else 2, footer, cbar, fine)
     _image(png)
     table_image.download_button(st, "Save maps (PNG)", png, file_name=download_name,
                                 mime="image/png", key=key)
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner="Loading the members' precipitation...", max_entries=8)
+def _precip_cube(model, tag):
+    """The published precipitation cube of one run (same run as the 500 hPa file)."""
+    import io
+
+    import requests
+
+    import forecast
+    prefix = forecast.CUBE_SOURCES[model][0]
+    r = requests.get(f"{forecast.CUBE_BASE}{prefix}/runs/{tag}.npz", timeout=120)
+    if r.status_code == 404:
+        raise RuntimeError(f"no precipitation file for the {tag} run")
+    r.raise_for_status()
+    with np.load(io.BytesIO(r.content)) as f:
+        return {k: f[k] for k in ("precip", "lat", "lon", "lead_hours", "scale")}
+
+
+SCENARIO_COLORS = ["#3182ce", "#e53e3e", "#38a169", "#d69e2e", "#805ad5", "#dd6b20", "#319795", "#d53f8c"]
+TREND_LAGS = (0, 12, 24, 36, 48)
+
+
+def _trend_section(ss, runs, date, key, prep_loader, detrend, load_old_run, phone, plot):
+    import plotly.graph_objects as go
+
+    st.subheader("How the scenarios changed over recent runs")
+    if not st.toggle("Compare with the runs from the last two days", value=True, key="sc_trend"):
+        return
+    t0 = max(r.init for r in runs.values())
+
+    @st.cache_data(ttl=3 * 3600, show_spinner=False, max_entries=60)
+    def _old(model, tag):
+        return load_old_run(model, pd.Timestamp(tag))
+
+    rows = []
+    with st.spinner("Loading earlier runs..."):
+        for lag in TREND_LAGS:
+            if lag == 0:
+                rows.append({"lag": 0, "runs": {m: r.init for m, r in runs.items()},
+                             "shares": {sc.label: sc.share for sc in ss.scenarios},
+                             "n": ss.n_total})
+                continue
+            old = {}
+            for m in runs:
+                t = (t0 - pd.Timedelta(hours=lag)).floor("6h")
+                for _ in range(3):                       # this model's newest run at or before then
+                    r = _old(m, f"{t:%Y-%m-%d %H:%M}")
+                    if r is not None and pd.Timestamp(date) in r.days:
+                        old[m] = r
+                        break
+                    t -= pd.Timedelta(hours=6)
+            if not old:
+                continue
+            try:
+                prep, _ = prep_loader(1, detrend)
+                shares, n = scenarios.assign_shares(prep, ss, old, date)
+            except Exception:  # noqa: BLE001
+                continue
+            rows.append({"lag": lag, "runs": {m: r.init for m, r in old.items()}, "shares": shares, "n": n})
+    if len(rows) < 2:
+        st.caption("No earlier runs that reach this date were found in the bucket.")
+        return
+
+    def name(r):
+        return "Latest runs" if r["lag"] == 0 else f"{r['lag']} h earlier"
+
+    x = [name(r) for r in rows][::-1]
+    fig = go.Figure()
+    for j, sc in enumerate(ss.scenarios):
+        y = [100 * r["shares"].get(sc.label, 0.0) for r in rows][::-1]
+        hover = ["<br>".join(f"{m} {t:%b %d %HZ}" for m, t in r["runs"].items()) for r in rows][::-1]
+        fig.add_trace(go.Bar(x=x, y=y, name=f"Scenario {sc.label}", customdata=hover,
+                             marker_color=SCENARIO_COLORS[j % len(SCENARIO_COLORS)],
+                             text=[f"{v:.0f}%" if v >= 6 else "" for v in y], textposition="inside",
+                             hovertemplate=f"Scenario {sc.label}: " + "%{y:.0f}%<br>%{customdata}<extra></extra>"))
+    fig.update_layout(barmode="stack", yaxis=dict(title="Share of the blend (%)", range=[0, 100]),
+                      legend=dict(orientation="h", y=1.1), height=320 if phone else 380,
+                      margin=dict(l=10, r=10, t=30, b=10))
+    plot(fig, use_container_width=True)
+    st.caption(
+        "Each earlier set of runs is sorted into today's scenarios: every member goes to the scenario whose "
+        "average map it is closest to, inside the dashed box, and each ensemble counts equally. A scenario "
+        "that grows from run to run is gaining support; one that shrinks is fading. EPS runs twice a day, "
+        "so for some steps the same EPS run is used again. Hover a bar for the runs used.")
 
 
 def _counts_text(counts):
@@ -52,7 +139,8 @@ def _counts_text(counts):
 
 
 def render(*, prep_loader, detrend, domain, domain_name, window, sep, by, phone, today,
-           load_run, refresh_button, mjo, outcomes, station_scope, show_precip, table, plot):
+           load_run, refresh_button, mjo, outcomes, station_scope, show_precip, table, plot,
+           region_mask=None, load_old_run=None):
     """Draw the whole mode. The keyword arguments are the pieces of app.py it needs:
 
     prep_loader(stride, detrend) -> (Prepared, source), load_run(model, refresh) -> MemberZ500,
@@ -164,6 +252,10 @@ def render(*, prep_loader, detrend, domain, domain_name, window, sep, by, phone,
         "so they can differ a little from the raw member counts shown on each map. The maps are "
         "smoothed from the 2.5 degree grid.")
 
+    # ---- how the scenarios changed over recent runs --------------------------------------
+    if load_old_run is not None:
+        _trend_section(ss, runs, date, key, prep_loader, detrend, load_old_run, phone, plot)
+
     # ---- California outcome for each scenario's analogs --------------------------------
     if not len(an):
         st.warning("No analogs were found. Widen the season window.")
@@ -186,6 +278,31 @@ def render(*, prep_loader, detrend, domain, domain_name, window, sep, by, phone,
         except Exception as exc:  # noqa: BLE001
             st.error(f"Could not read station precipitation: {exc}")
 
+    # ---- the members' own forecast precipitation, same area and window ------------------
+    mem_p, mem_notes = None, {}
+    if show_precip and region_mask is not None:
+        cubes = {}
+        for m, r in runs.items():
+            try:
+                cube = _precip_cube(m, f"{r.init:%Y%m%d_%H}z")
+            except Exception as exc:  # noqa: BLE001
+                mem_notes[m] = str(exc)
+                continue
+            if cube["precip"].shape[0] != r.n_members:
+                mem_notes[m] = (f"its precipitation file has {cube['precip'].shape[0]} members and the "
+                                f"500 hPa file {r.n_members}, so they cannot be paired")
+                continue
+            cubes[m] = (cube, r.init)
+        try:
+            mem_p, more = scenarios.member_precip(ss, cubes, region_mask, date + pd.Timedelta(hours=12),
+                                                  24 * ndays)
+            mem_notes.update(more)
+            if not np.isfinite(mem_p).any():
+                mem_p = None
+        except Exception as exc:  # noqa: BLE001
+            mem_notes["all"] = str(exc)
+            mem_p = None
+
     # ---- summary table ---------------------------------------------------------------
     st.subheader("Scenarios and their closest analogs" + (f": {scope}" if scope else ""))
     rows = []
@@ -203,6 +320,11 @@ def render(*, prep_loader, detrend, domain, domain_name, window, sep, by, phone,
             row["Analog mean (in)"] = round(float(p.mean()), 2) if len(p) else np.nan
             row["Analog median (in)"] = round(float(p.median()), 2) if len(p) else np.nan
             row[f"% above {thr:g} in"] = round(100 * float((p > thr).mean()), 0) if len(p) else np.nan
+        if mem_p is not None:
+            mm, md, mp = scenarios.weighted_stats(mem_p[sc.members], ss.weight[sc.members], thr)
+            row["Members' forecast mean (in)"] = round(mm, 2) if np.isfinite(mm) else np.nan
+            row["Members' forecast median (in)"] = round(md, 2) if np.isfinite(md) else np.nan
+            row[f"Members above {thr:g} in (%)"] = round(mp, 0) if np.isfinite(mp) else np.nan
         rows.append(row)
     summ = pd.DataFrame(rows)
     table(summ, use_container_width=True, hide_index=True, title="Blend scenarios and analogs")
@@ -215,22 +337,46 @@ def render(*, prep_loader, detrend, domain, domain_name, window, sep, by, phone,
             wm = float((w[ok] * m[ok]).sum() / w[ok].sum())
             pc = summ.set_index("Scenario")[f"% above {thr:g} in"]
             wp = float((w[ok] * pc[ok]).sum() / w[ok].sum())
-            st.markdown(
-                f"**Weighted by scenario share:** analog mean {wm:.2f} in, "
-                f"{wp:.0f}% of analogs above {thr:g} in "
-                f"({'analog day' if ndays == 1 else 'analog day + next 2 days'}).")
+            line = (f"**Weighted by scenario share:** analog mean {wm:.2f} in, "
+                    f"{wp:.0f}% of analogs above {thr:g} in")
+            if mem_p is not None:
+                bm, _, bp = scenarios.weighted_stats(mem_p, ss.weight, thr)
+                line += f"; the members themselves forecast {bm:.2f} in, {bp:.0f}% above {thr:g} in"
+            st.markdown(line + f" ({'the day' if ndays == 1 else 'the day + next 2 days'}).")
         fig = go.Figure()
-        for sc in ss.scenarios:
+        xs = [f"{sc.label} ({sc.share:.0%})" for sc in ss.scenarios]
+        for sc, x in zip(ss.scenarios, xs):
             g = an[an["scenario"] == sc.label].dropna(subset=["precip_in"])
             fig.add_trace(go.Box(
-                y=g["precip_in"], name=f"{sc.label} ({sc.share:.0%})", boxpoints="all", jitter=0.4,
-                pointpos=0, marker_size=6, line_width=1.5,
-                customdata=g["date_key"],
-                hovertemplate="%{y:.2f} in<br>%{customdata}<extra></extra>"))
+                x=[x] * len(g), y=g["precip_in"], name="Analogs (observed)", legendgroup="an",
+                showlegend=sc is ss.scenarios[0], boxpoints="all", jitter=0.4, pointpos=0,
+                marker_size=6, line_width=1.5, marker_color="#4fd1c5", line_color="#4fd1c5",
+                customdata=g["date_key"], offsetgroup="an",
+                hovertemplate="%{y:.2f} in<br>%{customdata}<extra>analog</extra>"))
+            if mem_p is not None:
+                v = mem_p[sc.members]
+                ok = np.isfinite(v)
+                lab = [f"{ss.model_of[i]} member {ss.member_no[i]}" for i in sc.members[ok]]
+                fig.add_trace(go.Box(
+                    x=[x] * int(ok.sum()), y=v[ok], name="Members (forecast)", legendgroup="mem",
+                    showlegend=sc is ss.scenarios[0], boxpoints="all", jitter=0.4, pointpos=0,
+                    marker_size=4, line_width=1.5, marker_color="#ed8936", line_color="#ed8936",
+                    customdata=lab, offsetgroup="mem",
+                    hovertemplate="%{y:.2f} in<br>%{customdata}<extra>forecast</extra>"))
         fig.add_hline(y=thr, line_dash="dot", line_color="gray")
-        fig.update_layout(yaxis_title="Precipitation (in)", showlegend=False,
-                          height=320 if phone else 400, margin=dict(l=10, r=10, t=10, b=10))
+        fig.update_layout(yaxis_title="Precipitation (in)", boxmode="group",
+                          legend=dict(orientation="h", y=1.08),
+                          height=340 if phone else 420, margin=dict(l=10, r=10, t=30, b=10))
         plot(fig, use_container_width=True)
+        if mem_p is not None:
+            st.caption(
+                "Orange: each member's own forecast precipitation averaged over the model grid points "
+                "inside the selected region(s), from 12 UTC (4 am PST) on the valid date for "
+                f"{24 * ndays} hours, from the same runs as the maps. When the members and the analogs "
+                "agree, the scenario's rain signal is more believable. Members are weighted so each "
+                "ensemble counts equally.")
+        for m, note in mem_notes.items():
+            st.caption(f"Members' precipitation, {m}: {note}.")
     st.caption(
         "Analogs are the days in the ERA5 record whose 500 hPa anomaly pattern correlates best with the "
         "scenario's average map, at least the minimum number of days apart. They only know about "
