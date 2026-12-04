@@ -563,7 +563,8 @@ def mjo_earlier_runs(label, newest_init, n=4, max_back_h=96):
     """Ensemble-mean RMM tracks of up to n runs before newest_init for one MJO model.
 
     Probes mjo/<key>/runs/<YYYYMMDD_HH>z.npz going back 6 hours at a time. Returns a list of
-    (init Timestamp, DataFrame with valid, rmm1, rmm2, amp), newest first.
+    (init Timestamp, mean DataFrame with valid, rmm1, rmm2, amp, members DataFrame with valid,
+    member, rmm1, rmm2), newest first.
     """
     key = next(k for k, v in MJO_MODELS.items() if v == label)
     out = []
@@ -575,9 +576,13 @@ def mjo_earlier_runs(label, newest_init, n=4, max_back_h=96):
             if r.status_code == 200:
                 with np.load(io.BytesIO(r.content)) as f:
                     valid = pd.DatetimeIndex(f["valid_days"].astype("int64").astype("datetime64[D]"))
-                    m1, m2 = f["rmm1"].mean(axis=0), f["rmm2"].mean(axis=0)
+                    r1, r2 = f["rmm1"].astype(float), f["rmm2"].astype(float)
+                m1, m2 = r1.mean(axis=0), r2.mean(axis=0)
+                nm, nd = r1.shape
+                mem = pd.DataFrame({"valid": np.tile(valid, nm), "member": np.repeat(np.arange(nm), nd),
+                                    "rmm1": r1.ravel(), "rmm2": r2.ravel()})
                 out.append((t, pd.DataFrame({"valid": valid, "rmm1": m1, "rmm2": m2,
-                                             "amp": np.hypot(m1, m2)})))
+                                             "amp": np.hypot(m1, m2)}), mem))
         except requests.RequestException:
             pass
         t -= pd.Timedelta(hours=6)

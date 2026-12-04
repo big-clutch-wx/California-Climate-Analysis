@@ -203,8 +203,9 @@ def render(station_scope, refresh_button, phone=False):
                 show_members = st.checkbox("Ensemble members", value=True, key="osc_mjo_members")
             with o3:
                 n_prev = st.selectbox("Earlier runs", [0, 1, 2, 3, 4, 6], index=3, key="osc_mjo_prev",
-                                      help="Overlay the ensemble-mean track of this model's earlier runs, "
-                                           "to see how the forecast has been trending.")
+                                      help="Compare the latest run with this model's earlier runs, "
+                                           "to see how the forecast has been trending (charts below the "
+                                           "phase diagram).")
             with o4:
                 shade = st.checkbox("Shade phases by California precipitation", value=False, key="osc_mjo_shade",
                                     help="Colours each MJO phase by precipitation as % of normal on past days "
@@ -236,16 +237,11 @@ def render(station_scope, refresh_button, phone=False):
             if n_prev and init is not None:
                 prev = _mjo_prev(mk, str(init), n_prev)
             st.plotly_chart(_mjo_fig(ix, mk, show_members=show_members, phase_tab=phase_tab, min_amp=mjo_amp,
-                                     height=520 if phone else 760, prev=prev),
+                                     height=520 if phone else 760),
                             use_container_width=True, config=_PLOT_CONFIG)
             if n_prev:
                 if prev:
-                    st.plotly_chart(_mjo_amp_fig(ix, mk, prev, phone), use_container_width=True,
-                                    config=_PLOT_CONFIG)
-                    st.caption("Earlier runs are drawn thinner and fainter the older they are (dashed on the "
-                               "phase diagram). If the newer runs keep moving the same way, for example "
-                               "slowing down or turning weaker, that trend is worth more than any single run. "
-                               "Amplitude above 1 is an active MJO.")
+                    _mjo_trend(ix, mk, prev, mjo_amp, phone)
                 else:
                     st.caption("No earlier runs of this model were found in the bucket.")
             st.caption("Calculated here from the model's own tropical OLR and winds, without CPC's bias "
@@ -658,10 +654,64 @@ def _mjo_prev(model, init, n):
     return osc.mjo_earlier_runs(model, pd.Timestamp(init), n)
 
 
-def _prev_style(i, n):
-    """Colour and width for the i-th earlier run (0 = newest of them) out of n."""
-    a = 0.85 - 0.6 * i / max(n - 1, 1)
-    return f"rgba(226,232,240,{a:.2f})", 2.0 - 1.0 * i / max(n - 1, 1)
+PREV_COLORS = ["#63b3ed", "#f6e05e", "#b794f4", "#68d391", "#fc8181", "#f687b3"]
+PHASE_COLORS = {0: "#718096", 1: "#c53030", 2: "#dd6b20", 3: "#d69e2e", 4: "#38a169",
+                5: "#319795", 6: "#3182ce", 7: "#5a67d8", 8: "#805ad5"}
+
+
+def _latest_members(ix, model):
+    fc = ix.mjo_fc[ix.mjo_fc["model"] == model]
+    return fc[["valid", "member", "rmm1", "rmm2"]]
+
+
+def _mjo_trend(ix, model, prev, min_amp, phone):
+    """How the forecast changed over runs: members by phase on one date, or amplitude by date."""
+    import mjo_defs
+    init = ix.inits.get(("mjo", model))
+    view = st.radio("Forecast trend", ["Members by phase", "Amplitude"], horizontal=True,
+                    key="osc_mjo_trend_view")
+    if view == "Amplitude":
+        st.plotly_chart(_mjo_amp_fig(ix, model, prev, phone), use_container_width=True, config=_PLOT_CONFIG)
+        st.caption("Ensemble-mean MJO amplitude by date for the latest run and earlier runs (dashed). If the "
+                   "newer runs keep moving the same way, for example weaker or later, that trend is worth "
+                   "more than any single run. Amplitude above 1 is an active MJO.")
+        return
+    latest = _latest_members(ix, model)
+    days = sorted(latest["valid"].unique())
+    if not days:
+        return
+    pick = st.select_slider("Valid date", options=[pd.Timestamp(d) for d in days],
+                            value=pd.Timestamp(days[min(6, len(days) - 1)]),
+                            format_func=lambda d: f"{d:%b %d}", key=f"osc_mjo_trend_day_{model}")
+    runs = [(init, latest)] + [(t, mem) for t, _, mem in prev]
+    rows = []
+    for t, mem in runs[::-1]:                       # oldest on the left
+        g = mem[mem["valid"] == pick]
+        if not len(g):
+            continue
+        ph, amp = mjo_defs.phase_amp(g["rmm1"], g["rmm2"])
+        ph = np.where(amp < min_amp, 0, ph)
+        name = f"{t:%b %d %H}Z" + (" (latest)" if t == init else "")
+        rows.append((name, {p: 100.0 * float((ph == p).mean()) for p in range(9)}, len(g)))
+    if not rows:
+        st.caption("None of the runs reaches that date.")
+        return
+    fig = go.Figure()
+    x = [r[0] for r in rows]
+    for p in range(9):
+        y = [r[1][p] for r in rows]
+        label = f"Weak (amp < {min_amp:g})" if p == 0 else f"Phase {p}"
+        fig.add_trace(go.Bar(x=x, y=y, name=label, marker_color=PHASE_COLORS[p],
+                             text=[f"{v:.0f}%" if v >= 6 else "" for v in y], textposition="inside",
+                             customdata=[r[2] for r in rows],
+                             hovertemplate=f"{label}: " + "%{y:.0f}% of %{customdata} members<extra></extra>"))
+    fig.update_layout(barmode="stack", title=f"{model}: members by MJO phase on {pick:%b %d}, run by run",
+                      yaxis=dict(title="Share of members (%)", range=[0, 100]), height=340 if phone else 400,
+                      margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.18))
+    st.plotly_chart(fig, use_container_width=True, config=_PLOT_CONFIG)
+    st.caption(f"Each bar is one run: the share of its members in each phase on {pick:%b %d}, with members "
+               f"weaker than amplitude {min_amp:g} counted as weak (the minimum in Settings). A phase that "
+               "grows from run to run is gaining support. Older runs are on the left.")
 
 
 def _mjo_amp_fig(ix, model, prev, phone):
@@ -671,10 +721,9 @@ def _mjo_amp_fig(ix, model, prev, phone):
         o = ix.mjo.iloc[-40:]
         fig.add_trace(go.Scatter(x=o.index, y=np.hypot(o["rmm1"], o["rmm2"]), mode="lines",
                                  name="Observed (BoM)", line=dict(color="#4fd1c5", width=3)))
-    for i, (t, d) in enumerate(prev):
-        col, w = _prev_style(i, len(prev))
+    for i, (t, d, _) in enumerate(prev):
         fig.add_trace(go.Scatter(x=d["valid"], y=d["amp"], mode="lines", name=f"{t:%b %d %H}Z",
-                                 line=dict(color=col, width=w, dash="dash")))
+                                 line=dict(color=PREV_COLORS[i % len(PREV_COLORS)], width=2, dash="dash")))
     fc = ix.mjo_fc[ix.mjo_fc["model"] == model]
     mean = fc.groupby("valid")[["rmm1", "rmm2"]].mean()
     init = ix.inits.get(("mjo", model))
@@ -689,7 +738,7 @@ def _mjo_amp_fig(ix, model, prev, phone):
     return fig
 
 
-def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0, height=760, prev=()):
+def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0, height=760):
     """RMM phase diagram: last 40 observed days, members, the ensemble-mean track, and
     optionally each phase shaded by precipitation (% of normal)."""
     fig = go.Figure()
@@ -737,12 +786,6 @@ def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0, height=7
         fig.add_trace(go.Scatter(x=o["rmm1"], y=o["rmm2"], mode="lines+markers", name="Observed (BoM)",
                                  line=dict(color="#4fd1c5", width=2.5), marker=dict(size=5, color="#4fd1c5"),
                                  text=[f"{d:%b %d}" for d in o.index], hovertemplate="%{text}<extra></extra>"))
-    for i, (t, d) in enumerate(reversed(list(prev))):          # oldest first, so newer runs sit on top
-        col, w = _prev_style(len(prev) - 1 - i, len(prev))
-        fig.add_trace(go.Scatter(x=d["rmm1"], y=d["rmm2"], mode="lines+markers", name=f"Run {t:%b %d %H}Z",
-                                 line=dict(color=col, width=w, dash="dash"), marker=dict(size=4, color=col),
-                                 text=[f"{t:%b %d %H}Z run, {v:%b %d}" for v in d["valid"]],
-                                 hovertemplate="%{text}<extra></extra>"))
     fc = ix.mjo_fc[ix.mjo_fc["model"] == model].sort_values(["member", "valid"])
     if show_members:
         xs, ys = [], []
