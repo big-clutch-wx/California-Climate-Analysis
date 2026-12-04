@@ -196,16 +196,11 @@ def render(station_scope, refresh_button, phone=False):
     with st.expander("MJO forecasts", expanded=True):
         if getattr(ix, "mjo_fc", None) is not None and len(ix.mjo_fc):
             mjo_models = sorted(ix.mjo_fc["model"].unique())
-            o1, o2, o3, o4 = st.columns([2, 1, 1, 2])
+            o1, o2, o4 = st.columns([2, 1, 2])
             with o1:
                 mk = st.selectbox("Our MJO forecast from", mjo_models, key="osc_mjo_model")
             with o2:
                 show_members = st.checkbox("Ensemble members", value=True, key="osc_mjo_members")
-            with o3:
-                n_prev = st.selectbox("Earlier runs", [0, 1, 2, 3, 4, 6], index=3, key="osc_mjo_prev",
-                                      help="Compare the latest run with this model's earlier runs, "
-                                           "to see how the forecast has been trending (charts below the "
-                                           "phase diagram).")
             with o4:
                 shade = st.checkbox("Shade phases by California precipitation", value=False, key="osc_mjo_shade",
                                     help="Colours each MJO phase by precipitation as % of normal on past days "
@@ -232,18 +227,10 @@ def render(station_scope, refresh_button, phone=False):
                            f"as % of normal" + (f", only on days with {label}" if label else "") +
                            ". Blue = wetter than normal, orange = drier; paler where the sample is small "
                            "or the phase is near normal.")
-            prev = []
-            init = ix.inits.get(("mjo", mk))
-            if n_prev and init is not None:
-                prev = _mjo_prev(mk, str(init), n_prev)
             st.plotly_chart(_mjo_fig(ix, mk, show_members=show_members, phase_tab=phase_tab, min_amp=mjo_amp,
                                      height=520 if phone else 760),
                             use_container_width=True, config=_PLOT_CONFIG)
-            if n_prev:
-                if prev:
-                    _mjo_trend(ix, mk, prev, mjo_amp, phone)
-                else:
-                    st.caption("No earlier runs of this model were found in the bucket.")
+            _mjo_trend(ix, mk, mjo_amp, phone)
             st.caption("Calculated here from the model's own tropical OLR and winds, without CPC's bias "
                        "correction, so it can differ from CPC's plots. The 120-day mean in the calculation "
                        "is kept current from the daily ECMWF analyses. A run that starts at 12 UTC takes "
@@ -664,12 +651,21 @@ def _latest_members(ix, model):
     return fc[["valid", "member", "rmm1", "rmm2"]]
 
 
-def _mjo_trend(ix, model, prev, min_amp, phone):
+def _mjo_trend(ix, model, min_amp, phone):
     """How the forecast changed over runs: members by phase on one date, or amplitude by date."""
     import mjo_defs
     init = ix.inits.get(("mjo", model))
     view = st.radio("Forecast trend", ["Members by phase", "Amplitude"], horizontal=True,
                     key="osc_mjo_trend_view")
+    n_prev = st.selectbox("Earlier runs", [0, 1, 2, 3, 4, 6], index=3, key="osc_mjo_prev",
+                          help="How many of this model's earlier runs to compare with the latest one. "
+                               "0 hides the trend charts.")
+    if not n_prev or init is None:
+        return
+    prev = _mjo_prev(model, str(init), n_prev)
+    if not prev:
+        st.caption("No earlier runs of this model were found in the bucket.")
+        return
     if view == "Amplitude":
         st.plotly_chart(_mjo_amp_fig(ix, model, prev, phone), use_container_width=True, config=_PLOT_CONFIG)
         st.caption("Ensemble-mean MJO amplitude by date for the latest run and earlier runs (dashed). If the "
