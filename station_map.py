@@ -89,7 +89,7 @@ _RAIN_SCALE = [[0.0, "#d9f0d3"], [0.12, "#7fbf7b"], [0.25, "#1b7837"], [0.4, "#4
 BOX = (-124.8, -113.8, 32.3, 42.3)          # lon0, lon1, lat0, lat1 around California
 
 
-def _outline_xy():
+def _outline_xy(box=None, pad=1.0):
     """Coast, border and state lines inside BOX, NaN-separated, from assets/map_lines.npz
     (drawn locally so the map does not depend on a basemap download)."""
     f = Path(__file__).resolve().parent / "assets" / "map_lines.npz"
@@ -101,8 +101,7 @@ def _outline_xy():
             if k not in d.files:
                 continue
             p = d[k].astype(float)
-            lo0, lo1, la0, la1 = BOX
-            pad = 1.0
+            lo0, lo1, la0, la1 = box or BOX
             out = ~((p[:, 0] >= lo0 - pad) & (p[:, 0] <= lo1 + pad) & (p[:, 1] >= la0 - pad) & (p[:, 1] <= la1 + pad))
             p[out & np.isfinite(p[:, 0])] = np.nan
             xs += list(p[:, 0]) + [np.nan]
@@ -181,3 +180,15 @@ def latest_reported_day(data_dir=".", min_stations=100):
     finally:
         con.close()
     return pd.Timestamp(r[0]) if r else None
+
+
+_WIDE = None
+
+
+def outline_trace():
+    """The coast/border/state lines over 29-45N, 129-111W as one Scatter trace (for gridded maps)."""
+    global _WIDE
+    if _WIDE is None:
+        _WIDE = _outline_xy((-129.0, -111.0, 29.0, 45.0), pad=0.5)
+    return go.Scatter(x=_WIDE[0], y=_WIDE[1], mode="lines", hoverinfo="skip",
+                      line=dict(color="#4a5568", width=1), showlegend=False, connectgaps=False)

@@ -1,0 +1,278 @@
+"""
+records_mode.py - the "Forecast vs records" mode: how close the ensemble members come to the ERA5
+record (or the 1st/99th percentile) for the date, over California and the coastal waters.
+
+Data (gs://cawn2/records/, see records_defs.py):
+    era5/<var>.npz                    records per calendar day (build_records_era5.py)
+    <model>/latest.json + runs/<tag>/<var>.npz   forecasts written by the wn2 job's records.py
+RECORDS_BASE (env) can point at a local folder with the same layout, for testing.
+"""
+
+import io
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import requests
+import streamlit as st
+
+import records_defs as R
+import station_map
+import table_image
+
+BASE = os.environ.get("RECORDS_BASE", "https://storage.googleapis.com/cawn2/records/")
+MODELS = {"eps": "EPS", "aifs-ens": "AIFS-ENS", "wn2": "WN2", "aifs-single": "AIFS (single run)"}
+PLOT_CONFIG = {"displayModeBar": True, "displaylogo": False,
+               "toImageButtonOptions": {"format": "png", "scale": 2, "filename": "forecast_vs_records"}}
+
+# display units: (label, function from stored units)
+DISPLAY = {
+    "msl": ("hPa", lambda v: v),
+    "z500": ("dam", lambda v: v / 10.0),
+    "t2m": ("°F", lambda v: v * 9 / 5 + 32),
+    "t850": ("°C", lambda v: v),
+    "ws250": ("kt", lambda v: v * 1.943844),
+    "ws10": ("mph", lambda v: v * 2.236936),
+    "pwat": ("in", lambda v: v / 25.4),
+}
+FMT = {"msl": ".1f", "z500": ".1f", "t2m": ".0f", "t850": ".1f", "ws250": ".0f", "ws10": ".0f", "pwat": ".2f"}
+
+
+def _get(path):
+    if BASE.startswith(("http://", "https://")):
+        r = requests.get(BASE + path, timeout=60)
+        r.raise_for_status()
+        return r.content
+    return (Path(BASE) / path).read_bytes()
+
+
+def _npz(raw):
+    with np.load(io.BytesIO(raw)) as f:
+        return {k: f[k] for k in f.files}
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner="Loading the ERA5 records...", max_entries=8)
+def load_records(var):
+    return _npz(_get(f"era5/{var}.npz"))
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def latest_meta(model, refresh=0):
+    try:
+        return json.loads(_get(f"{model}/latest.json"))
+    except Exception:  # noqa: BLE001 - this model has no records forecast yet
+        return None
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner="Loading the forecast...", max_entries=16)
+def load_forecast(run_dir, var):
+    path = run_dir[len("records/"):] if run_dir.startswith("records/") else run_dir
+    return _npz(_get(f"{path}/{var}.npz"))
+
+
+def _fmt(var, v):
+    return "" if v is None or not np.isfinite(v) else format(DISPLAY[var][1](v), FMT[var])
+
+
+def render(refresh_button, presets, phone=False):
+    st.header("Forecast vs records")
+    st.caption(
+        "How close the forecast members come to the highest or lowest value in the ERA5 record for the "
+        "date (1950 to now, every 00 and 12 UTC within a week either side of it), at every 0.25° grid point "
+        "over California and the coastal waters. A model's own biases matter here: a member beyond the "
+        "record says the pattern is extreme, not that the number will verify exactly.")
+
+    _, r = st.columns([4, 1])
+    with r:
+        refresh = refresh_button("rec_update_btn")
+    metas = {k: latest_meta(k, refresh) for k in MODELS}
+    have = [k for k, m in metas.items() if m]
+    if not have:
+        st.info("No forecast files yet. The wn2 job writes them (records/<model>/ in the bucket) once its "
+                "records step is deployed.")
+        return
+
+    c1, c2, c3 = st.columns([1, 1.3, 1])
+    with c1:
+        model = st.selectbox("Model", have, format_func=MODELS.get, key="rec_model")
+    meta = metas[model]
+    with c2:
+        var = st.selectbox("Variable", [v for v in R.VARS if v in meta["vars"]],
+                           format_func=lambda v: R.VARS[v]["name"], key="rec_var")
+    info = R.VARS[var]
+    with c3:
+        sides = (["Highs"] if info["high"] else []) + (["Lows"] if info["low"] else [])
+        side = st.radio("Records", sides, horizontal=True, key=f"rec_side_{var}",
+                        index=sides.index("Lows") if var == "msl" else 0)
+    hi = side == "Highs"
+    against = st.radio("Compare with", ["Record", "99th / 1st percentile"], horizontal=True, key="rec_against",
+                       help="The percentile is reached a few times a year somewhere near any date, so it shows "
+                            "unusual values that are not records.")
+
+    try:
+        rec = load_records(var)
+    except Exception as exc:  # noqa: BLE001
+        st.info(f"The ERA5 records for this variable are not in the bucket yet ({type(exc).__name__}). Build them "
+                "with build_records_era5.py and upload records_era5/*.npz to gs://cawn2/records/era5/.")
+        return
+    fc = load_forecast(meta["dir"], var)
+    data = R.unpack(fc["data"], var)                      # [member, step, lat, lon]
+    valid = pd.to_datetime(fc["valid_hours"].astype("int64"), unit="h")
+    if not (np.allclose(rec["lat"], fc["lat"]) and np.allclose(rec["lon"], fc["lon"])):
+        st.error("The forecast and the records are on different grids.")
+        return
+    lat, lon = fc["lat"].astype(float), fc["lon"].astype(float)
+    slots = R.day_slot(valid)
+    which = ("max" if against == "Record" else "p99") if hi else ("min" if against == "Record" else "p01")
+    thr = R.unpack(rec[which], var)[slots]                # [step, lat, lon]
+    beyond = data > thr[None] if hi else data < thr[None]
+    share = 100.0 * np.nanmean(beyond, axis=0)            # [step, lat, lon]
+    nmem = data.shape[0]
+    years = f"{int(rec['first_year'])}-{int(rec['last_year'])}"
+    init = pd.Timestamp(meta["init_utc"]).tz_localize(None)
+    word = ("record " + ("high" if hi else "low")) if against == "Record" else ("99th percentile" if hi else "1st percentile")
+    st.caption(f"{MODELS[model]} run {init:%b %d %H}Z, {nmem} member{'s' if nmem > 1 else ''}. Records from ERA5 {years}."
+               + (f" PWAT: {meta.get('pwat_source')}." if var == "pwat" else ""))
+
+    # ---- overview by valid time ---------------------------------------------------
+    any_pts = (share > 0).reshape(len(valid), -1).sum(axis=1)
+    peak = share.reshape(len(valid), -1).max(axis=1)
+    lbl = [f"{t:%a %d %Hz}" for t in valid]
+    fig = go.Figure(go.Bar(x=lbl, y=peak, marker_color="#dd6b20" if hi else "#3182ce",
+                           customdata=any_pts, hovertemplate="%{x}<br>highest share %{y:.0f}% of members"
+                                                             "<br>%{customdata} grid points with any member<extra></extra>"))
+    fig.update_layout(title=f"Highest share of members beyond the {word}, by valid time (any grid point)",
+                      yaxis=dict(title="% of members", range=[0, 100]), height=260 if phone else 290,
+                      margin=dict(l=10, r=10, t=40, b=10))
+    st.plotly_chart(fig, use_container_width=True, config=PLOT_CONFIG)
+
+    # ---- map ---------------------------------------------------------------------
+    default = int(np.argmax(peak)) if peak.max() > 0 else 0
+    tsel = st.select_slider("Valid time (UTC)", options=list(range(len(valid))), value=default,
+                            format_func=lambda i: f"{valid[i]:%a %b %d %H}Z (day {fc['lead_hours'][i] / 24:g})",
+                            key=f"rec_t_{model}")
+    show = st.radio("Map shows", ["Share of members beyond", "Most extreme member minus threshold"],
+                    horizontal=True, key="rec_show")
+    st.plotly_chart(_map(var, hi, word, data[:, tsel], thr[tsel], share[tsel], lat, lon, rec, which, slots[tsel],
+                         show, valid[tsel], MODELS[model], phone), use_container_width=True, config=PLOT_CONFIG)
+    n_any = int((share[tsel] > 0).sum())
+    st.caption(f"{n_any} of {share[tsel].size} grid points have at least one member beyond the {word} at "
+               f"{valid[tsel]:%b %d %H}Z. Hover a point for the forecast, the {word} and when it was set.")
+
+    # ---- a place ------------------------------------------------------------------
+    st.subheader("At a place")
+    names = list(presets)
+    p1, p2 = st.columns([1, 2])
+    with p1:
+        place = st.selectbox("Place", names, index=names.index("Sacramento") if "Sacramento" in names else 0,
+                             key="rec_place")
+    la, lo = presets[place]
+    i, j = int(np.argmin(np.abs(lat - la))), int(np.argmin(np.abs(lon - lo)))
+    st.plotly_chart(_point_fig(var, data[:, :, i, j], valid, rec, slots, i, j, hi, phone,
+                               f"{place} ({lat[i]:.2f}N, {-lon[j]:.2f}W)"),
+                    use_container_width=True, config=PLOT_CONFIG)
+
+    rows = []
+    for name, (pla, plo) in presets.items():
+        ii, jj = int(np.argmin(np.abs(lat - pla))), int(np.argmin(np.abs(lon - plo)))
+        if abs(lat[ii] - pla) > 0.2 or abs(lon[jj] - plo) > 0.2:
+            continue
+        s = share[:, ii, jj]
+        k = int(np.argmax(s))
+        mem = data[:, k, ii, jj]
+        ext = np.nanmax(mem) if hi else np.nanmin(mem)
+        rows.append({"Place": name, "Most members beyond": s[k], "When (UTC)": f"{valid[k]:%a %b %d %H}Z",
+                     f"Most extreme member ({DISPLAY[var][0]})": DISPLAY[var][1](ext),
+                     f"{word.capitalize()} ({DISPLAY[var][0]})": DISPLAY[var][1](thr[k, ii, jj])})
+    tab = pd.DataFrame(rows).sort_values("Most members beyond", ascending=False)
+    with st.expander("Every preset place", expanded=False):
+        table_image.show_table(st, tab.round(2), use_container_width=True, hide_index=True,
+                               title=f"{info['name']}: {MODELS[model]} vs the {word}",
+                               column_config={"Most members beyond": st.column_config.NumberColumn(
+                                   "Most members beyond (%)", format="%.0f")})
+    with st.expander("How this works"):
+        st.markdown(
+            "- **Records** come from ERA5 at 00 and 12 UTC since 1950. For each date they use every value within "
+            "7 days either side in every year, so a record for Dec 10 covers Dec 3-17. Records set before 1950 "
+            "are not included.\n"
+            "- **2 m temperature**: 00 UTC is late afternoon in California and 12 UTC early morning, so the "
+            "highs and lows compare with afternoon and early-morning values, not true daily extremes.\n"
+            "- **Precipitable water** is ERA5's column water vapour. EPS uses its own column water vapour, the "
+            "AIFS models total column water (it also counts cloud water, a little higher), and WN2, which has "
+            "neither, is integrated from humidity on 8 levels to an estimated surface pressure.\n"
+            "- **Grid**: forecasts and records are both on the same 0.25° grid. Mountains and valleys are smoothed "
+            "at this size, so a station can see more extreme values than its grid point.\n"
+            "- **Members vs mean**: an ensemble mean is smoother than any real day and rarely reaches records, "
+            "so this counts members.")
+
+
+def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, when, model, phone):
+    conv = DISPLAY[var][1]
+    ext = np.nanmax(fc_t, axis=0) if hi else np.nanmin(fc_t, axis=0)
+    mean = np.nanmean(fc_t, axis=0)
+    tkey = "max_time" if which == "max" else "min_time" if which == "min" else None
+    when_set = (pd.to_datetime(rec[tkey][slot].ravel().astype("int64"), unit="h").strftime("%b %d, %Y %HZ")
+                .to_numpy().reshape(thr_t.shape) if tkey else np.full(thr_t.shape, "percentile", dtype=object))
+    u = DISPLAY[var][0]
+    cd = np.stack([np.vectorize(lambda v: format(conv(v), FMT[var]))(mean),
+                   np.vectorize(lambda v: format(conv(v), FMT[var]))(ext),
+                   np.vectorize(lambda v: format(conv(v), FMT[var]))(thr_t), when_set,
+                   np.round(share_t).astype(int).astype(str)], axis=-1)
+    hover = ("%{y:.2f}N %{x:.2f}<br>members beyond: %{customdata[4]}%<br>mean %{customdata[0]} " + u +
+             ", most extreme %{customdata[1]} " + u + "<br>" + word + ": %{customdata[2]} " + u +
+             " (%{customdata[3]})<extra></extra>")
+    if show.startswith("Share"):
+        z = np.where(share_t > 0, share_t, np.nan)
+        cs = ([[0, "#fefcbf"], [0.3, "#f6ad55"], [0.6, "#e53e3e"], [1, "#742a2a"]] if hi else
+              [[0, "#ebf8ff"], [0.3, "#63b3ed"], [0.6, "#3182ce"], [1, "#44337a"]])
+        heat = go.Heatmap(z=z, x=lon, y=lat, zmin=0, zmax=100, colorscale=cs, customdata=cd, hovertemplate=hover,
+                          colorbar=dict(title="% of<br>members"), hoverongaps=False)
+        title = f"{model}: share of members beyond the {word}, {when:%a %b %d %H}Z"
+    else:
+        diff = conv(ext) - conv(thr_t) if hi else conv(thr_t) - conv(ext)
+        lim = float(np.nanpercentile(np.abs(diff), 98)) or 1.0
+        heat = go.Heatmap(z=diff, x=lon, y=lat, zmid=0, zmin=-lim, zmax=lim,
+                          colorscale="RdBu_r" if hi else "RdBu", customdata=cd, hovertemplate=hover,
+                          colorbar=dict(title=f"{u}<br>beyond"))
+        title = (f"{model}: most extreme member {'above' if hi else 'below'} the {word} "
+                 f"(positive = beyond it), {when:%a %b %d %H}Z")
+    fig = go.Figure([heat, station_map.outline_trace()])
+    fig.update_layout(title=title, height=560 if phone else 720, margin=dict(l=0, r=0, t=40, b=0),
+                      plot_bgcolor="#f7fafc",
+                      xaxis=dict(range=[lon[0] - 0.125, lon[-1] + 0.125], visible=False, constrain="domain"),
+                      yaxis=dict(range=[lat[0] - 0.125, lat[-1] + 0.125], visible=False, constrain="domain",
+                                 scaleanchor="x", scaleratio=1 / np.cos(np.radians(37.0))))
+    return fig
+
+
+def _point_fig(var, series, valid, rec, slots, i, j, hi, phone, label):
+    """Members at one grid point by valid time, against the record and the percentile for each date."""
+    conv, u = DISPLAY[var][1], DISPLAY[var][0]
+    lbl = [f"{t:%a %d %Hz}" for t in valid]
+    fig = go.Figure()
+    if series.shape[0] > 1:
+        for k in range(len(valid)):
+            fig.add_trace(go.Box(y=conv(series[:, k]), x=[lbl[k]] * series.shape[0], name=lbl[k], boxpoints="all",
+                                 jitter=0.4, pointpos=0, marker=dict(size=3, color="#a0aec0"),
+                                 line=dict(color="#718096", width=1), fillcolor="rgba(160,174,192,0.15)",
+                                 showlegend=False, hoverinfo="y"))
+    else:
+        fig.add_trace(go.Scatter(x=lbl, y=conv(series[0]), mode="lines+markers", name="Forecast",
+                                 line=dict(color="#a0aec0", width=2)))
+    for key, name, col, dash in ((("max", "Record high", "#e53e3e", "solid"), ("p99", "99th percentile", "#ed8936", "dash"))
+                                 if hi else (("min", "Record low", "#3182ce", "solid"), ("p01", "1st percentile", "#63b3ed", "dash"))):
+        vals = R.unpack(rec[key], var)[slots, i, j]
+        txt = None
+        if key in ("max", "min"):
+            t = pd.to_datetime(rec[key + "_time"][slots, i, j].astype("int64"), unit="h")
+            txt = [f"set {x:%b %d, %Y %HZ}" for x in t]
+        fig.add_trace(go.Scatter(x=lbl, y=conv(vals), mode="lines", name=name, text=txt,
+                                 line=dict(color=col, width=2.5, dash=dash, shape="hvh"),
+                                 hovertemplate="%{y:.1f} " + u + ("<br>%{text}" if txt else "") + "<extra>" + name + "</extra>"))
+    fig.update_layout(title=f"{label}: members by valid time vs the record for each date",
+                      yaxis_title=f"{R.VARS[var]['name']} ({u})", height=380 if phone else 440,
+                      margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.18))
+    return fig

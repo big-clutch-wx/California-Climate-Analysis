@@ -769,7 +769,7 @@ st.sidebar.markdown("### Analysis Mode")
 MODE_GROUPS = {
     "History": ["Comparison Mode", "Extremes / Records"],
     "Forecasts": ["Short-Range Forecast (REFS)", "Regional Forecast (WN2)",
-                  "Single-Point Forecast (Model Blend)", "Seasonal Forecast (SEAS5)"],
+                  "Single-Point Forecast (Model Blend)", "Seasonal Forecast (SEAS5)", "Forecast vs Records"],
     "Patterns": ["Oscillations", "Seasonal Analogs", "Analog Search and Scenarios", "Past Day Explorer"],
 }
 MODE_LABELS = {
@@ -782,6 +782,7 @@ MODE_LABELS = {
     "Oscillations": "Oscillations",
     "Analog Search and Scenarios": "Analog search and scenarios",
     "Seasonal Analogs": "Seasonal analogs",
+    "Forecast vs Records": "Forecast vs records",
     "Past Day Explorer": "Past day explorer",
 }
 if "mode_choice" not in st.session_state:
@@ -2973,6 +2974,14 @@ elif analysis_mode == "Oscillations":
 
     oscillation_mode.render(region_station_scope, forecast_refresh_button,
                             phone=looks_like_phone())
+
+elif analysis_mode == "Forecast vs Records":
+    try:
+        import records_mode
+    except ImportError as exc:
+        st.error(f"records_mode.py could not be loaded: {exc}")
+        st.stop()
+    records_mode.render(forecast_refresh_button, FORECAST_PRESETS, phone=looks_like_phone())
 
 elif analysis_mode in ("Seasonal Analogs", "Past Day Explorer"):
     try:
