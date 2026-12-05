@@ -770,7 +770,7 @@ MODE_GROUPS = {
     "History": ["Comparison Mode", "Extremes / Records"],
     "Forecasts": ["Short-Range Forecast (REFS)", "Regional Forecast (WN2)",
                   "Single-Point Forecast (Model Blend)", "Seasonal Forecast (SEAS5)"],
-    "Patterns": ["Oscillations", "Analog Search and Scenarios"],
+    "Patterns": ["Oscillations", "Seasonal Analogs", "Analog Search and Scenarios", "Past Day Explorer"],
 }
 MODE_LABELS = {
     "Comparison Mode": "Comparison",
@@ -781,6 +781,8 @@ MODE_LABELS = {
     "Seasonal Forecast (SEAS5)": "Seasonal (SEAS5)",
     "Oscillations": "Oscillations",
     "Analog Search and Scenarios": "Analog search and scenarios",
+    "Seasonal Analogs": "Seasonal analogs",
+    "Past Day Explorer": "Past day explorer",
 }
 if "mode_choice" not in st.session_state:
     st.session_state["mode_choice"] = "Comparison Mode"
@@ -1354,6 +1356,19 @@ def run_lightweight_rolling_records(
 # ---------------------------------------------------------------------------
 # Comparison Mode
 # ---------------------------------------------------------------------------
+
+def region_station_scope():
+    """Station ids and a label for the sidebar region selection."""
+    _meta = load_metadata(str(DATA_DIR))
+    _hydro = [r for r in selected_regions if r != "California"]
+    if _hydro:
+        _ids = sorted(build_region_map(tuple(_meta.items()), tuple(_hydro)).keys())
+        return _ids, ", ".join(_hydro)
+    _poly = regions["California"]["polygon"]
+    _ids = sorted(sid for sid, m in _meta.items()
+                  if engine.point_in_polygon((m["lat"], m["lon"]), _poly))
+    return _ids, "California"
+
 
 if analysis_mode == "Comparison Mode":
 
@@ -2956,20 +2971,19 @@ elif analysis_mode == "Oscillations":
         st.error(f"oscillation_mode.py could not be loaded: {exc}")
         st.stop()
 
-    def osc_station_scope():
-        """Station ids and a label for the sidebar region selection."""
-        _meta = load_metadata(str(DATA_DIR))
-        _hydro = [r for r in selected_regions if r != "California"]
-        if _hydro:
-            _ids = sorted(build_region_map(tuple(_meta.items()), tuple(_hydro)).keys())
-            return _ids, ", ".join(_hydro)
-        _poly = regions["California"]["polygon"]
-        _ids = sorted(sid for sid, m in _meta.items()
-                      if engine.point_in_polygon((m["lat"], m["lon"]), _poly))
-        return _ids, "California"
-
-    oscillation_mode.render(osc_station_scope, forecast_refresh_button,
+    oscillation_mode.render(region_station_scope, forecast_refresh_button,
                             phone=looks_like_phone())
+
+elif analysis_mode in ("Seasonal Analogs", "Past Day Explorer"):
+    try:
+        import day_explorer
+        import seasonal_mode
+    except ImportError as exc:
+        st.error(f"A module for this mode could not be loaded: {exc}")
+        st.stop()
+    _mod = seasonal_mode if analysis_mode == "Seasonal Analogs" else day_explorer
+    _mod.render(region_station_scope, forecast_refresh_button, load_metadata(str(DATA_DIR)), DATA_DIR,
+                phone=looks_like_phone())
 
 elif analysis_mode == "Analog Search and Scenarios":
 

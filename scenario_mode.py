@@ -29,19 +29,21 @@ def _image(png):
 def show_pattern_maps(prep, panels, domain, phone, detrend, footer, key, download_name, fine=False):
     """Draw a set of 500 hPa maps in the scenario style and offer them as a PNG.
 
-    panels: list of (title, right_text, anomaly_m, height_m) on the full archive grid of `prep`
-    (a 2.5 degree Prepared). Used by every Analog Search source so the maps look the same.
+    panels: list of (title, right_text, anomaly_m, height_m[, stipple_mask]) on the full archive grid
+    of `prep` (a 2.5 degree Prepared). Used by every Analog Search source so the maps look the same.
     """
     cbar = "500 mb height anomaly vs ERA5 1991–2020 (dam)" + (", trend removed" if detrend else "")
 
     @st.cache_data(show_spinner="Drawing the maps...", max_entries=12)
     def _png(panels, domain, ncols, footer, cbar, fine):
         return scenario_map.panels_png(
-            [dict(title=t, right=r, anom=a, z=z) for t, r, a, z in panels], prep.lat, prep.lon,
+            [dict(title=t, right=r, anom=a, z=z, sig=s) for t, r, a, z, s in panels], prep.lat, prep.lon,
             ncols=ncols, domain=domain, colorbar_label=cbar, footer=footer,
             levels=scenario_map.FINE_LEVELS if fine else scenario_map.LEVELS)
 
-    png = _png(tuple((t, r, np.asarray(a), np.asarray(z)) for t, r, a, z in panels),
+    png = _png(tuple((p[0], p[1], np.asarray(p[2]), np.asarray(p[3]),
+                      None if len(p) < 5 or p[4] is None else np.asarray(p[4], dtype=bool))
+                     for p in panels),
                tuple(domain) if domain is not None else None,
                1 if phone else 2, footer, cbar, fine)
     _image(png)

@@ -348,33 +348,54 @@ def render(station_scope, refresh_button, phone=False):
                           format_func=lambda k: osc.REGISTRY[k].name, key="osc_grid_a")
     with g2:
         default_b = "enso" if "enso" in avail else avail[-1]
-        kb = st.selectbox("Columns", avail, index=avail.index(default_b),
-                          format_func=lambda k: osc.REGISTRY[k].name, key="osc_grid_b")
+        col_opts = avail + [LEAD]
+        kb = st.selectbox("Columns", col_opts, index=col_opts.index(default_b),
+                          format_func=lambda k: LEAD_LABEL if k == LEAD else osc.REGISTRY[k].name,
+                          key="osc_grid_b")
     with g3:
         within = st.checkbox("Only days matching the conditions above", value=False,
                              key="osc_grid_within", disabled=not conds)
     if ka == kb:
         st.info("Pick two different indices.")
     else:
-        base = None
-        if within and conds:
-            base = np.ones(len(out.days), dtype=bool)
+        def base_for(o):
+            m = np.ones(len(o.days), dtype=bool)
             for c in conds:
-                base &= osc.condition_mask(ix, out, c, thr, mjo_amp)
-        grid = osc.phase_grid(ix, out, ka, kb, month_nums, years, thr, mjo_amp, base)
+                m &= osc.condition_mask(ix, o, c, thr, mjo_amp)
+            return m
+
+        use_base = within and conds
+        if kb == LEAD:
+            grid = osc.lead_grid(ix, daily, ka, month_nums, years, thr, mjo_amp,
+                                 base_for if use_base else None)
+        else:
+            grid = osc.phase_grid(ix, out, ka, kb, month_nums, years, thr, mjo_amp,
+                                  base_for(out) if use_base else None)
         mark_day = st.slider("Outline the cell for the state on day (0 = today)", 0, 14, 0,
                              key="osc_grid_day")
         d_mark = today + pd.Timedelta(days=mark_day)
-        sa, sb = (osc.state_on(ix, k, d_mark, thr, mjo_amp) for k in (ka, kb))
-        mark = (sa[0], sb[0]) if sa[0] and sb[0] else None
+        sa = osc.state_on(ix, ka, d_mark, thr, mjo_amp)
+        if kb == LEAD:
+            mark = (sa[0], None) if sa[0] else None
+        else:
+            sb = osc.state_on(ix, kb, d_mark, thr, mjo_amp)
+            mark = (sa[0], sb[0]) if sa[0] and sb[0] else None
         st.plotly_chart(_grid_fig(grid, ka, kb, mark), use_container_width=True, config=_PLOT_CONFIG)
-        if mark:
-            st.caption(f"Outlined, for {d_mark:%b %d}: **{mark[0]}** ({sa[2]}) and **{mark[1]}** "
+        if mark and kb == LEAD:
+            st.caption(f"Outlined in orange, for {d_mark:%b %d}: the **{mark[0]}** row ({sa[2]}).")
+        elif mark:
+            st.caption(f"Outlined in orange, for {d_mark:%b %d}: **{mark[0]}** ({sa[2]}) and **{mark[1]}** "
                        f"({sb[2]}). Indices without a forecast keep their latest value.")
         else:
-            st.caption("No outline: one of the two indices has no current value.")
-        st.caption(f"Each cell: % of normal and the number of separate episodes. Cells with "
-                   f"fewer than {MIN_EPISODES} episodes are left grey.")
+            st.caption("No orange outline: one of the indices has no current value.")
+        what = ("Columns are the four weeks after each day, each a 7-day total, so the settings' lag and "
+                "window are not used here. " if kb == LEAD else "")
+        st.caption(
+            f"{what}Each cell: % of normal and the number of separate episodes. A black outline marks a "
+            f"cell that differs from normal at the 95% level, tested against the whole index series shifted "
+            f"by a year or more, which keeps how long phases last. Cells with fewer than {MIN_EPISODES} "
+            f"episodes are pale; treat them as noise. With many cells, about 1 in 20 will pass by chance, "
+            f"so look for outlines that hang together, such as neighbouring phases or weeks.")
 
     # ---- regression ------------------------------------------------------------
     st.subheader("All indices at once")
@@ -550,9 +571,14 @@ def _pattern_maps(out, mask, n_episodes, lag, window, phone, scope):
         return
     a0, z0 = scenarios.composite(prep, on)
     a1, z1 = scenarios.composite(prep, after)
+    eps = scenarios.episode_groups(days)
+    sig0 = scenarios.significant_mean(prep, [scenarios.archive_indices(prep, g) for g in eps])
+    offs = pd.to_timedelta(np.arange(lag, lag + window), unit="D")
+    sig1 = scenarios.significant_mean(
+        prep, [scenarios.archive_indices(prep, g.repeat(window) + np.tile(offs, len(g))) for g in eps])
     when = (f"days {lag}-{lag + window - 1} after" if window > 1 else f"day {lag} after")
-    panels = [(f"On the matching days · {len(on):,} days", f"{n_episodes} episodes", a0, z0),
-              (f"Outcome window · {when}", f"{len(after):,} day-samples", a1, z1)]
+    panels = [(f"On the matching days · {len(on):,} days", f"{n_episodes} episodes", a0, z0, sig0),
+              (f"Outcome window · {when}", f"{len(after):,} day-samples", a1, z1, sig1)]
     scenario_mode.show_pattern_maps(
         prep, panels, None, phone, True,
         f"Average of ERA5 12 UTC 500 hPa on the days matching every condition, and over the outcome window "
@@ -561,7 +587,10 @@ def _pattern_maps(out, mask, n_episodes, lag, window, phone, scope):
     st.caption("Shading is the average height anomaly (dam, on a finer scale than the analog maps), the lines "
                "the average height. An average over "
                "many days is weaker than any single day, so even a few decameters is a clear signal when "
-               "the sample is large; with only a few episodes it is mostly noise.")
+               "the sample is large; with only a few episodes it is mostly noise. Dots mark grid points "
+               "where the average differs from zero at the 95% level, testing one average per episode "
+               "so that days inside the same episode are not counted as separate evidence (no dots with "
+               "fewer than 5 episodes). Read connected patches of dots, not single ones.")
 
 def _steps_fig(steps):
     names = ["All days"] + [f"+{i}" for i in range(1, len(steps))]
@@ -808,26 +837,56 @@ def _mjo_fig(ix, model, show_members=True, phase_tab=None, min_amp=1.0, height=7
     return fig
 
 
+LEAD = "__lead__"
+LEAD_LABEL = "Lead time (weeks 1-4)"
+
+
 def _grid_fig(grid, ka, kb, mark=None):
-    ra, cb = osc.categories(ka), osc.categories(kb)
+    ra = osc.categories(ka)
+    cb = list(osc.LEAD_WEEKS) if kb == LEAD else osc.categories(kb)
     z = np.full((len(ra), len(cb)), np.nan)
+    zp = np.full((len(ra), len(cb)), np.nan)                 # small samples, drawn pale
     text = [["" for _ in cb] for _ in ra]
+    hover = [["no days" for _ in cb] for _ in ra]
+    sig = []
     for _, r in grid.iterrows():
         i, j = ra.index(r["a"]), cb.index(r["b"])
-        if r["days"]:
+        pv = r.get("p_value", np.nan)
+        if r["days"] and np.isfinite(r["pct_normal"]):
             text[i][j] = f"{r['pct_normal']:.0f}%<br>{r['episodes']} ep"
-        if r["episodes"] >= MIN_EPISODES and np.isfinite(r["pct_normal"]):
-            z[i, j] = r["pct_normal"]
-    fig = go.Figure(go.Heatmap(z=z, x=cb, y=ra, text=text, texttemplate="%{text}",
-                               colorscale="BrBG", zmid=100, zmin=40, zmax=160,
-                               colorbar=dict(title="% normal"), hoverongaps=False))
-    if mark and mark[0] in ra and mark[1] in cb:
-        i, j = ra.index(mark[0]), cb.index(mark[1])
-        fig.add_shape(type="rect", x0=j - 0.5, x1=j + 0.5, y0=i - 0.5, y1=i + 0.5,
-                      line=dict(color="#d97706", width=4), layer="above")
+            hover[i][j] = (f"{r['pct_normal']:.0f}% of normal<br>{int(r['days'])} days, {int(r['episodes'])} episodes"
+                           + (f"<br>p = {pv:.2f}" if np.isfinite(pv) else ""))
+            (z if r["episodes"] >= MIN_EPISODES else zp)[i, j] = r["pct_normal"]
+            if r["episodes"] >= MIN_EPISODES and np.isfinite(pv) and pv < 0.05:
+                sig.append((i, j))
+    common = dict(x=cb, y=ra, colorscale="BrBG", zmid=100, zmin=40, zmax=160, hoverongaps=False,
+                  customdata=hover, hovertemplate="%{y} / %{x}<br>%{customdata}<extra></extra>")
+    fig = go.Figure()
+    fig.add_trace(go.Heatmap(z=zp, opacity=0.35, showscale=False, **common))
+    main_text = [[text[i][j] if np.isfinite(z[i, j]) else "" for j in range(len(cb))] for i in range(len(ra))]
+    fig.add_trace(go.Heatmap(z=z, text=main_text, texttemplate="%{text}", colorbar=dict(title="% normal"), **common))
+    # the pale layer has no text of its own; put its labels on top in grey
+    for i in range(len(ra)):
+        for j in range(len(cb)):
+            if np.isfinite(zp[i, j]):
+                fig.add_annotation(x=cb[j], y=ra[i], text=text[i][j], showarrow=False,
+                                   font=dict(size=11, color="#718096"))
+    for i, j in sig:
+        fig.add_shape(type="rect", x0=j - 0.47, x1=j + 0.47, y0=i - 0.47, y1=i + 0.47,
+                      line=dict(color="#1a202c", width=2.5), layer="above")
+    if mark and mark[0] in ra:
+        i = ra.index(mark[0])
+        if mark[1] is None:                                   # lead grid: the whole row
+            fig.add_shape(type="rect", x0=-0.5, x1=len(cb) - 0.5, y0=i - 0.5, y1=i + 0.5,
+                          line=dict(color="#d97706", width=4), layer="above")
+        elif mark[1] in cb:
+            j = cb.index(mark[1])
+            fig.add_shape(type="rect", x0=j - 0.5, x1=j + 0.5, y0=i - 0.5, y1=i + 0.5,
+                          line=dict(color="#d97706", width=4), layer="above")
     fig.update_layout(height=max(300, 42 * len(ra) + 100), margin=dict(l=10, r=10, t=30, b=10),
-                      xaxis_title=osc.REGISTRY[kb].name, yaxis_title=osc.REGISTRY[ka].name,
-                      yaxis=dict(autorange="reversed"), plot_bgcolor="#e2e8f0")
+                      xaxis_title=LEAD_LABEL if kb == LEAD else osc.REGISTRY[kb].name,
+                      yaxis_title=osc.REGISTRY[ka].name, xaxis=dict(showgrid=False),
+                      yaxis=dict(autorange="reversed", showgrid=False), plot_bgcolor="#e2e8f0")
     return fig
 
 

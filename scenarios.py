@@ -212,6 +212,42 @@ def composite(prep, indices):
     return anom, out
 
 
+def episode_groups(days, gap=3):
+    """Split sorted dates into runs; a gap of more than `gap` days starts a new run."""
+    days = pd.DatetimeIndex(days).sort_values()
+    if not len(days):
+        return []
+    breaks = np.flatnonzero(np.diff(days.values.astype("datetime64[D]").astype(np.int64)) > gap) + 1
+    return [days[a:b] for a, b in zip(np.r_[0, breaks], np.r_[breaks, len(days)])]
+
+
+def _t975(df):
+    """Two-sided 95% critical value of Student's t (Cornish-Fisher; good to 0.01 for df >= 3)."""
+    z = 1.959964
+    df = float(df)
+    return (z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df ** 2)
+            + (3 * z ** 7 + 19 * z ** 5 + 17 * z ** 3 - 15 * z) / (384 * df ** 3))
+
+
+def significant_mean(prep, groups, min_groups=5):
+    """Grid points where the mean anomaly over `groups` differs from zero at the 95% level.
+
+    groups: list of archive-index arrays, one per episode. Days inside an episode are not
+    independent, so each episode is averaged first and the test runs on the episode means
+    (one-sample t-test). Returns a bool [ny, nx] array, or None with too few episodes."""
+    means = [np.nanmean(prep.anom[np.asarray(g, dtype=int)].astype(float), axis=0)
+             for g in groups if len(g)]
+    n = len(means)
+    if n < min_groups:
+        return None
+    m = np.stack(means)
+    mu = np.nanmean(m, axis=0)
+    sd = np.nanstd(m, axis=0, ddof=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        t = np.abs(mu) / (sd / np.sqrt(n))
+    return np.nan_to_num(t, nan=0.0) > _t975(n - 1)
+
+
 def archive_indices(prep, dates):
     """Positions in the archive of the given dates (those it has)."""
     want = np.asarray(pd.DatetimeIndex(dates).values.astype("datetime64[D]"))

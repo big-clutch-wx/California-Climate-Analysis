@@ -80,8 +80,9 @@ def upsample(field, lat, lon, factor=5):
     return out, lat_f, lon_f
 
 
-def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, levels=LEVELS):
-    """One panel on ax. Returns the filled-contour set (for a shared colour bar)."""
+def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, levels=LEVELS, sig=None):
+    """One panel on ax. Returns the filled-contour set (for a shared colour bar).
+    sig: optional bool [ny, nx] on the input grid; those points get a stipple dot."""
     lat = np.asarray(lat, dtype=float)
     lon = np.asarray(lon, dtype=float)
     cmap, norm = _colormap(levels)
@@ -89,6 +90,11 @@ def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, l
     z, _, _ = upsample(z_dam, lat, lon)
     X, Y = np.meshgrid(merc_x(lo), merc_y(la))
     cf = ax.contourf(X, Y, a, levels=levels, cmap=cmap, norm=norm, extend="both", antialiased=True)
+    if sig is not None and np.any(sig):
+        jj, ii = np.meshgrid(np.arange(len(lon)), np.arange(len(lat)))
+        s = np.asarray(sig, dtype=bool)
+        ax.plot(merc_x(lon[jj[s]]), merc_y(lat[ii[s]]), ls="none", marker="o", ms=1.9,
+                mfc="#1a1a1a", mec="none", alpha=0.75, zorder=3)
 
     lines = _lines()
     for key, lw, col in (("states", 0.35, "#444444"), ("countries", 0.6, "#222222"),
@@ -151,7 +157,7 @@ def panels_png(panels, lat, lon, ncols=2, domain=None, colorbar_label="", footer
         y0 = H - top - (r + 1) * ph - r * gap_y
         ax = fig.add_axes([x0 / W, y0 / H, pw / W, ph / H])
         cf = draw_map(ax, lat, lon, np.asarray(p["anom"]) / 10.0, np.asarray(p["z"]) / 10.0,
-                      p["title"], p.get("right", ""), domain=domain, levels=levels)
+                      p["title"], p.get("right", ""), domain=domain, levels=levels, sig=p.get("sig"))
     if cf is not None:
         cax = fig.add_axes([(W * 0.18) / W, 0.72 / H, (W * 0.64) / W, 0.17 / H])
         cb = fig.colorbar(cf, cax=cax, orientation="horizontal", extend="both",

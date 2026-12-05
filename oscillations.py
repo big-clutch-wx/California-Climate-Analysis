@@ -1016,19 +1016,92 @@ def matched_episodes(out, mask, gap=3, limit=60):
     return pd.DataFrame(rows).sort_values("start", ascending=False).head(limit)
 
 
-def phase_grid(ix, out, key_a, key_b, months, years, thr=0.5, mjo_min_amp=1.0, base_mask=None):
-    """% of normal for every pair of categories of two indices."""
+def _codes(labels, cats):
+    """Integer code of each label in cats; -1 for anything else (missing days)."""
+    lut = {c: i for i, c in enumerate(cats)}
+    return np.array([lut.get(v, -1) for v in labels], dtype=np.int64)
+
+
+def cell_shift_test(out, code, S, n_cells, n_perm=300, seed=0, min_days=3):
+    """p-value of every cell's % of normal against shifted copies of the whole category series.
+
+    code: int array on out.days (cell number, -1 = no cell). Shifting all codes together by a
+    year or more keeps how long each phase lasts and how phases follow one another, so the test
+    allows for day-to-day autocorrelation. Returns (ratio, p) arrays of length n_cells.
+    """
+    obs, clim = out.obs, out.clim
+    n = len(code)
+
+    def sums(c):
+        sel = S & (c >= 0)
+        cc = c[sel]
+        cnt = np.bincount(cc, minlength=n_cells)
+        o = np.bincount(cc, weights=obs[sel], minlength=n_cells)
+        k = np.bincount(cc, weights=clim[sel], minlength=n_cells)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            r = np.where((cnt >= min_days) & (k > 0), o / k, np.nan)
+        return r
+
+    ratio = sums(code)
+    lo_shift = min(365, n // 4)
+    if n_perm <= 0 or n - 2 * lo_shift < 1:
+        return ratio, np.full(n_cells, np.nan)
+    rng = np.random.default_rng(seed)
+    null = np.vstack([sums(np.roll(code, int(rng.integers(lo_shift, n - lo_shift))))
+                      for _ in range(n_perm)])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ln = np.abs(np.log(null))
+        lr = np.abs(np.log(ratio))
+    good = np.isfinite(ln) & (null > 0)
+    ntot = good.sum(axis=0)
+    hits = (good & (ln >= lr[None, :])).sum(axis=0)
+    p = np.where((ntot >= 50) & np.isfinite(lr) & (ratio > 0), hits / np.maximum(ntot, 1), np.nan)
+    return ratio, p
+
+
+def phase_grid(ix, out, key_a, key_b, months, years, thr=0.5, mjo_min_amp=1.0, base_mask=None,
+               n_perm=300):
+    """% of normal for every pair of categories of two indices, with a shift-test p-value per cell."""
     S = season_mask(out, months, years)
     if base_mask is not None:
         S = S & base_mask
-    ca = category_series(ix, key_a, thr, mjo_min_amp).reindex(out.days).to_numpy()
-    cb = category_series(ix, key_b, thr, mjo_min_amp).reindex(out.days).to_numpy()
+    cats_a, cats_b = categories(key_a), categories(key_b)
+    ia = _codes(category_series(ix, key_a, thr, mjo_min_amp).reindex(out.days).to_numpy(), cats_a)
+    ib = _codes(category_series(ix, key_b, thr, mjo_min_amp).reindex(out.days).to_numpy(), cats_b)
+    code = np.where((ia >= 0) & (ib >= 0), ia * len(cats_b) + ib, -1)
+    _, p = cell_shift_test(out, code, S, len(cats_a) * len(cats_b), n_perm=n_perm)
     rows = []
-    for a in categories(key_a):
-        for b in categories(key_b):
-            m = S & (ca == a) & (cb == b)
+    for i, a in enumerate(cats_a):
+        for j, b in enumerate(cats_b):
+            m = S & (code == i * len(cats_b) + j)
             rows.append({"a": a, "b": b, "days": int(m.sum()), "episodes": episodes(m),
-                         "pct_normal": 100 * _ratio(out, m) if m.sum() else np.nan})
+                         "pct_normal": 100 * _ratio(out, m) if m.sum() else np.nan,
+                         "p_value": p[i * len(cats_b) + j]})
+    return pd.DataFrame(rows)
+
+
+LEAD_WEEKS = ["Week 1 (days 0-6)", "Week 2 (days 7-13)", "Week 3 (days 14-20)", "Week 4 (days 21-27)"]
+
+
+def lead_grid(ix, daily, key, months, years, thr=0.5, mjo_min_amp=1.0, base_mask_fn=None, n_perm=300):
+    """% of normal in each of the four weeks after days in each category of one index.
+
+    daily: the regional daily precipitation frame (as for make_outcome). base_mask_fn(out), if
+    given, returns an extra day mask on out.days (for 'only days matching the conditions')."""
+    cats = categories(key)
+    rows = []
+    for w, label in enumerate(LEAD_WEEKS):
+        out = make_outcome(daily, 7 * w, 7)
+        S = season_mask(out, months, years)
+        if base_mask_fn is not None:
+            S = S & base_mask_fn(out)
+        code = _codes(category_series(ix, key, thr, mjo_min_amp).reindex(out.days).to_numpy(), cats)
+        _, p = cell_shift_test(out, code, S, len(cats), n_perm=n_perm, seed=w)
+        for i, a in enumerate(cats):
+            m = S & (code == i)
+            rows.append({"a": a, "b": label, "days": int(m.sum()), "episodes": episodes(m),
+                         "pct_normal": 100 * _ratio(out, m) if m.sum() else np.nan,
+                         "p_value": p[i]})
     return pd.DataFrame(rows)
 
 
