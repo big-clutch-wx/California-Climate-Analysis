@@ -51,10 +51,22 @@ _ASSETS = _Path(__file__).parent / "assets"
 _FAVICON = _ASSETS / "favicon_64.png"
 
 st.set_page_config(
-    page_title="California Precipitation Analysis",
+    page_title="California Climate",
     page_icon=str(_FAVICON) if _FAVICON.exists() else None,
     layout="wide",
     initial_sidebar_state="expanded",
+)
+
+# Keep single-value inputs in the main area from stretching across wide screens.
+st.markdown(
+    """<style>
+    section.main [data-testid="stTextInput"], section.main [data-testid="stNumberInput"],
+    section.main [data-testid="stDateInput"], section.main [data-testid="stSelectbox"],
+    [data-testid="stMain"] [data-testid="stTextInput"], [data-testid="stMain"] [data-testid="stNumberInput"],
+    [data-testid="stMain"] [data-testid="stDateInput"], [data-testid="stMain"] [data-testid="stSelectbox"]
+    { max-width: 30rem; }
+    </style>""",
+    unsafe_allow_html=True,
 )
 
 # Logo above the sidebar (the mark works on light and dark themes). Needs a
@@ -752,20 +764,47 @@ selected_regions = st.sidebar.multiselect(
 st.sidebar.markdown("---")
 st.sidebar.markdown("### Analysis Mode")
 
-mode_choice = st.sidebar.radio(
-    "Mode:",
-    [
-        "Comparison Mode",
-        "Extremes / Records",
-        "Short-Range Forecast (REFS)",
-        "Regional Forecast (WN2)",
-        "Single-Point Forecast (Model Blend)",
-        "Seasonal Forecast (SEAS5)",
-        "Oscillations",
-        "Analog Search and Scenarios",
-    ],
-    index=0,
-)
+# Three groups of modes. Each group is its own radio; picking in one clears the others.
+# The option values stay the internal mode names; MODE_LABELS is what people see.
+MODE_GROUPS = {
+    "History": ["Comparison Mode", "Extremes / Records"],
+    "Forecasts": ["Short-Range Forecast (REFS)", "Regional Forecast (WN2)",
+                  "Single-Point Forecast (Model Blend)", "Seasonal Forecast (SEAS5)"],
+    "Patterns": ["Oscillations", "Analog Search and Scenarios"],
+}
+MODE_LABELS = {
+    "Comparison Mode": "Comparison",
+    "Extremes / Records": "Extremes / Records",
+    "Short-Range Forecast (REFS)": "Short-range (REFS)",
+    "Regional Forecast (WN2)": "Regional (WN2)",
+    "Single-Point Forecast (Model Blend)": "Single-point (model blend)",
+    "Seasonal Forecast (SEAS5)": "Seasonal (SEAS5)",
+    "Oscillations": "Oscillations",
+    "Analog Search and Scenarios": "Analog search and scenarios",
+}
+if "mode_choice" not in st.session_state:
+    st.session_state["mode_choice"] = "Comparison Mode"
+for _g, _opts in MODE_GROUPS.items():
+    if f"mode_{_g}" not in st.session_state:
+        _cur = st.session_state["mode_choice"]
+        st.session_state[f"mode_{_g}"] = _cur if _cur in _opts else None
+
+
+def _pick_mode(group):
+    picked = st.session_state.get(f"mode_{group}")
+    if picked is None:
+        return
+    st.session_state["mode_choice"] = picked
+    for _other in MODE_GROUPS:
+        if _other != group:
+            st.session_state[f"mode_{_other}"] = None
+
+
+for _g, _opts in MODE_GROUPS.items():
+    st.sidebar.radio(_g, _opts, key=f"mode_{_g}", format_func=MODE_LABELS.get,
+                     on_change=_pick_mode, args=(_g,))
+
+mode_choice = st.session_state["mode_choice"]
 
 # The two forecast choices share one code path below; forecast_mode tells it which.
 if mode_choice == "Regional Forecast (WN2)":
@@ -865,7 +904,7 @@ st.sidebar.markdown("---")
 # Main page
 # ---------------------------------------------------------------------------
 
-st.title("California Precipitation Analysis")
+st.title("California Climate")
 
 if (not selected_regions and forecast_mode != "Single-Point (Model Blend)"
         and analysis_mode != "Short-Range Forecast"):
@@ -883,29 +922,22 @@ hydrological_regions_selected = [
     r for r in selected_regions if r != "California"
 ]
 
-if hydrological_regions_selected or "California" in selected_regions:
-    st.subheader("Average Annual Precipitation")
-
+if (analysis_mode in ("Comparison Mode", "Extremes / Records")
+        and (hydrological_regions_selected or "California" in selected_regions)):
     info_regions = hydrological_regions_selected.copy()
     if "California" in selected_regions:
         info_regions.insert(0, "California")
-
-    info_cols = st.columns(min(len(info_regions), 4))
-
-    for i, region in enumerate(info_regions):
-        with info_cols[i % len(info_cols)]:
-            if region == "California":
-                cdwr_avg = 23.5
-                our_avg = canonical_annual_normal("California")
-            else:
-                cdwr_avg = regions[region]["avg_precip"]
-                our_avg = canonical_annual_normal(region)
-
-            st.info(
-                f"**{region}**\n\n"
-                f"**Our 1991–2020 station-network average:** {our_avg:.2f}\"\n\n"
-                f"**CDWR average:** {cdwr_avg:.1f}\""
-            )
+    _lines = []
+    for region in info_regions:
+        if region == "California":
+            cdwr_avg = 23.5
+            our_avg = canonical_annual_normal("California")
+        else:
+            cdwr_avg = regions[region]["avg_precip"]
+            our_avg = canonical_annual_normal(region)
+        _lines.append(f"**{region}** · 1991–2020 average {our_avg:.2f}\" (our station network) "
+                      f"· CDWR {cdwr_avg:.1f}\"")
+    st.markdown("  \n".join(_lines))
 
 # ---------------------------------------------------------------------------
 # Memory-efficient Extremes / Records helpers
@@ -1325,7 +1357,7 @@ def run_lightweight_rolling_records(
 
 if analysis_mode == "Comparison Mode":
 
-    st.header("Comparison Mode")
+    st.header("Comparison")
 
     comparison_mode = st.radio(
         "Comparison type:",
@@ -1338,37 +1370,34 @@ if analysis_mode == "Comparison Mode":
     )
 
     if comparison_mode == "Full Water Years":
-        st.markdown(
-            "**Full Water Years** — July 1 through June 30. "
-            "Enter the year in which the water year ends."
+        st.caption(
+            "Full water years run July 1 through June 30 and are named by the year they end: "
+            "WY 1998 = July 1, 1997 to June 30, 1998, shown as 1997-98."
         )
 
-        st.info(
-            "Water-year identifiers use the standard ending-year convention: "
-            "**WY 1998 = July 1, 1997 through June 30, 1998**, displayed as "
-            "**1997-98**."
-        )
+        _c1, _c2, _ = st.columns([1, 1, 2])
+        with _c1:
+            years_input = st.text_input(
+                "Enter water years",
+                value="1998, 1995",
+                help=(
+                    "Enter WY ending years. Examples: 1983, 1998, 2016 "
+                    "or 2015-2020. WY 1998 = July 1, 1997 through June 30, 1998."
+                ),
+            )
 
-        years_input = st.text_input(
-            "Enter water years",
-            value="1998, 1995",
-            help=(
-                "Enter WY ending years. Examples: 1983, 1998, 2016 "
-                "or 2015-2020."
-            ),
-        )
-
-        min_valid_days = st.number_input(
-            "Minimum valid days per WY",
-            min_value=1,
-            max_value=366,
-            value=200,
-            step=1,
-            help=(
-                "Modern data uses the selected threshold. Historical "
-                "pre-1950 WYs automatically use 100 valid days."
-            ),
-        )
+        with _c2:
+            min_valid_days = st.number_input(
+                "Minimum valid days per WY",
+                min_value=1,
+                max_value=366,
+                value=200,
+                step=1,
+                help=(
+                    "Modern data uses the selected threshold. Historical "
+                    "pre-1950 WYs automatically use 100 valid days."
+                ),
+            )
 
         show_detail = st.checkbox(
             "Show detailed station breakdown",
@@ -1378,12 +1407,11 @@ if analysis_mode == "Comparison Mode":
         run_analysis = st.button(
             "🔍 Run Water Year Comparison",
             type="primary",
-            use_container_width=True,
         )
 
     elif comparison_mode == "Recurring Seasonal Stretch":
-        st.markdown(
-            "**Recurring Seasonal Stretch** — the same MM-DD period is "
+        st.caption(
+            "The same MM-DD period is "
             "evaluated in each selected calendar year. If the end date is "
             "earlier than the start date, the stretch crosses New Year's."
         )
@@ -1416,12 +1444,11 @@ if analysis_mode == "Comparison Mode":
         run_analysis = st.button(
             "🔍 Run Seasonal Comparison",
             type="primary",
-            use_container_width=True,
         )
 
     else:  # Distinct Custom Date Ranges
-        st.markdown(
-            "**Distinct Custom Date Ranges** — compare two or more "
+        st.caption(
+            "Compare two or more "
             "individually specified date ranges and include consecutive "
             "wet/dry spell metrics in the station-level results."
         )
@@ -1524,7 +1551,6 @@ if analysis_mode == "Comparison Mode":
         run_analysis = st.button(
             "🔍 Run Custom-Range Comparison",
             type="primary",
-            use_container_width=True,
         )
 
     if run_analysis:
@@ -3510,7 +3536,6 @@ elif analysis_mode == "Extremes / Records":
         run_extremes = st.button(
             "🏆 Search Water-Year Records",
             type="primary",
-            use_container_width=True,
         )
 
     elif extreme_type == "Recurring Seasonal / Custom Calendar Stretch":
@@ -3531,7 +3556,6 @@ elif analysis_mode == "Extremes / Records":
         run_extremes = st.button(
             "🏆 Search Seasonal Records",
             type="primary",
-            use_container_width=True,
         )
 
     else:
@@ -3547,7 +3571,6 @@ elif analysis_mode == "Extremes / Records":
         run_extremes = st.button(
             "🏆 Search Rolling Records",
             type="primary",
-            use_container_width=True,
         )
 
     if run_extremes:
