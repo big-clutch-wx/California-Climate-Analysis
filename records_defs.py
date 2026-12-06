@@ -31,7 +31,7 @@ LAT, LON = GRIDS["fine"]["lat"], GRIDS["fine"]["lon"]        # ascending; lon in
 VIEWS = {
     "California (30-44N, 128-112W)": (30.0, 44.0, -128.0, -112.0, "fine"),
     "West Coast (30-50N, 140-110W)": (30.0, 50.0, -140.0, -110.0, "fine"),
-    "Northeast Pacific / West Coast (25-55N, 170-110W)": (25.0, 55.0, -170.0, -110.0, "wide"),
+    "Northeast Pacific to West Coast (25-55N, 170-110W)": (25.0, 55.0, -170.0, -110.0, "wide"),
     "North Pacific to North America (20-65N, 180-90W)": (20.0, 65.0, -180.0, -90.0, "wide"),
 }
 WINDOW = 7

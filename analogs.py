@@ -54,7 +54,7 @@ MJO_URL_OLD = "http://www.bom.gov.au/climate/mjo/graphics/rmm.74toRealtime.txt" 
 
 # Named analysis domains: (lat_min, lat_max, lon_min, lon_max), degrees east.
 DOMAINS = {
-    "Northeast Pacific / West Coast (25-55N, 170-110W)": (25, 55, -170, -110),
+    "Northeast Pacific to West Coast (25-55N, 170-110W)": (25, 55, -170, -110),
     "North Pacific to North America (20-65N, 180-90W)": (20, 65, -180, -90),
     "West Coast (30-50N, 140-110W)": (30, 50, -140, -110),
 }
