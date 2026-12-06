@@ -25,6 +25,9 @@ import table_image
 
 BASE = os.environ.get("RECORDS_BASE", "https://storage.googleapis.com/cawn2/records/")
 MODELS = {"eps": "EPS", "aifs-ens": "AIFS-ENS", "wn2": "WN2", "aifs-single": "AIFS (single run)"}
+BLEND = ("eps", "aifs-ens", "wn2")          # same as the forecast modes' blend: no single-run AIFS
+BLEND_LABEL = "Blend (EPS + AIFS-ENS + WN2)"
+MODEL_COLORS = {"eps": "#4fd1c5", "aifs-ens": "#ed8936", "wn2": "#9f7aea", "aifs-single": "#a0aec0"}
 PLOT_CONFIG = {"displayModeBar": True, "displaylogo": False,
                "toImageButtonOptions": {"format": "png", "scale": 2, "filename": "forecast_vs_records"}}
 
@@ -102,12 +105,18 @@ def render(refresh_button, presets, phone=False):
                                  "a 1° grid without 2 m temperature or 10 m wind, which at 1° would mostly "
                                  "show terrain smoothing.")
     la0, la1, lo0, lo1, grid = R.VIEWS[view]
+    blend_have = [m for m in BLEND if m in have]
+    choices = (["blend"] if len(blend_have) >= 2 else []) + have
     with c1:
-        model = st.selectbox("Model", have, format_func=MODELS.get, key="rec_model")
-    meta = metas[model]
-    gvars = (meta.get("grids") or {"fine": meta["vars"]}).get(grid, [])
+        model = st.selectbox("Model", choices, format_func=lambda m: BLEND_LABEL if m == "blend" else MODELS[m],
+                             key="rec_model",
+                             help="The blend gives EPS, AIFS-ENS and WN2 equal weight whatever their member "
+                                  "counts, like the forecast modes; the single-run AIFS is left out.")
+    members_of = blend_have if model == "blend" else [model]
+    gsets = [set((metas[m].get("grids") or {"fine": metas[m]["vars"]}).get(grid, [])) for m in members_of]
+    gvars = set.intersection(*gsets) if gsets else set()
     if not gvars:
-        st.info(f"The {MODELS[model]} files do not have the {'1°' if grid == 'wide' else '0.25°'} grid yet "
+        st.info(f"The forecast files do not have the {'1°' if grid == 'wide' else '0.25°'} grid yet "
                 "(the job writes it from its next run after the update).")
         return
     with c2:
@@ -131,31 +140,57 @@ def render(refresh_button, presets, phone=False):
                 f"Build them with build_records_era5.py{' --grid wide' if grid == 'wide' else ''} and upload "
                 f"records_era5/{sub}*.npz to gs://cawn2/records/era5/{sub}.")
         return
-    fc = load_forecast(meta["dir"], var, grid)
-    valid = pd.to_datetime(fc["valid_hours"].astype("int64"), unit="h")
-    if rec["lat"].shape != fc["lat"].shape or rec["lon"].shape != fc["lon"].shape or not (
-            np.allclose(rec["lat"], fc["lat"]) and np.allclose(rec["lon"], fc["lon"])):
-        st.info("The ERA5 records and this forecast are on different grids. The records in the bucket are probably "
-                "from before the West Coast grid change; rebuild them with build_records_era5.py.")
-        return
-    flat, flon = fc["lat"].astype(float), fc["lon"].astype(float)
+
+    # ---- forecasts: one model, or the blend aligned on shared valid times ----------
+    cubes = {}
+    for m in members_of:
+        fc = load_forecast(metas[m]["dir"], var, grid)
+        if rec["lat"].shape != fc["lat"].shape or rec["lon"].shape != fc["lon"].shape or not (
+                np.allclose(rec["lat"], fc["lat"]) and np.allclose(rec["lon"], fc["lon"])):
+            st.info("The ERA5 records and the forecast are on different grids. The records in the bucket are "
+                    "probably from before the West Coast grid change; rebuild them with build_records_era5.py.")
+            return
+        cubes[m] = fc
+    fc0 = cubes[members_of[0]]
+    flat, flon = fc0["lat"].astype(float), fc0["lon"].astype(float)
     iy = np.nonzero((flat >= la0 - 1e-6) & (flat <= la1 + 1e-6))[0]
     ix = np.nonzero((flon >= lo0 - 1e-6) & (flon <= lo1 + 1e-6))[0]
     lat, lon = flat[iy], flon[ix]
-    data = R.unpack(fc["data"][:, :, iy[0]:iy[-1] + 1, ix[0]:ix[-1] + 1], var)   # [member, step, lat, lon]
+    common = sorted(set.intersection(*[set(c["valid_hours"].astype("int64").tolist()) for c in cubes.values()]))
+    if not common:
+        st.info("The blended models' latest runs share no valid times.")
+        return
+    parts, weights, owner = [], [], []
+    for m, fc in cubes.items():
+        vh = fc["valid_hours"].astype("int64")
+        pick = [int(np.nonzero(vh == h)[0][0]) for h in common]
+        d = R.unpack(fc["data"][:, pick][:, :, iy[0]:iy[-1] + 1, ix[0]:ix[-1] + 1], var)
+        parts.append(d)
+        weights.append(np.full(d.shape[0], 1.0 / (len(cubes) * d.shape[0])))
+        owner += [m] * d.shape[0]
+    data = np.concatenate(parts, axis=0)                  # [member, step, lat, lon], every model's members
+    w = np.concatenate(weights)                           # sums to 1; equal total weight per model
+    owner = np.array(owner)
+    valid = pd.to_datetime(np.array(common, dtype="int64"), unit="h")
+    newest = max(pd.Timestamp(metas[m]["init_utc"]).tz_localize(None) for m in members_of)
+    lead_days = (valid - newest) / pd.Timedelta(days=1)
     rec = {k: (v[:, iy[0]:iy[-1] + 1, ix[0]:ix[-1] + 1] if isinstance(v, np.ndarray) and v.ndim == 3 else v)
            for k, v in rec.items()}
     slots = R.day_slot(valid)
     which = ("max" if against == "Record" else "p99") if hi else ("min" if against == "Record" else "p01")
     thr = R.unpack(rec[which], var)[slots]                # [step, lat, lon]
     beyond = data > thr[None] if hi else data < thr[None]
-    share = 100.0 * np.nanmean(beyond, axis=0)            # [step, lat, lon]
-    nmem = data.shape[0]
+    share = 100.0 * np.tensordot(w, beyond.astype("float32"), axes=1)   # [step, lat, lon], weighted
     years = f"{int(rec['first_year'])}-{int(rec['last_year'])}"
-    init = pd.Timestamp(meta["init_utc"]).tz_localize(None)
     word = ("record " + ("high" if hi else "low")) if against == "Record" else ("99th percentile" if hi else "1st percentile")
-    st.caption(f"{MODELS[model]} run {init:%b %d %H}Z, {nmem} member{'s' if nmem > 1 else ''}. Records from ERA5 {years}."
-               + (f" PWAT: {meta.get('pwat_source')}." if var == "pwat" else ""))
+    label = BLEND_LABEL if model == "blend" else MODELS[model]
+    runs = ", ".join(f"{MODELS[m]} {pd.Timestamp(metas[m]['init_utc']):%b %d %H}Z ({int(np.sum(owner == m))})"
+                     for m in members_of)
+    st.caption(f"{'Runs' if model == 'blend' else 'Run'} (members): {runs}. Records from ERA5 {years}."
+               + (" Each model counts for a third of the share whatever its member count; only valid times all "
+                  "three runs reach are shown." if model == "blend" else "")
+               + (" PWAT: " + "; ".join(f"{MODELS[m]} {metas[m].get('pwat_source')}" for m in members_of) + "."
+                  if var == "pwat" else ""))
 
     # ---- overview by valid time ---------------------------------------------------
     any_pts = (share > 0).reshape(len(valid), -1).sum(axis=1)
@@ -164,7 +199,8 @@ def render(refresh_button, presets, phone=False):
     fig = go.Figure(go.Bar(x=lbl, y=peak, marker_color="#dd6b20" if hi else "#3182ce",
                            customdata=any_pts, hovertemplate="%{x}<br>highest share %{y:.0f}% of members"
                                                              "<br>%{customdata} grid points with any member<extra></extra>"))
-    fig.update_layout(title=f"Highest share of members beyond the {word}, by valid time (any grid point)",
+    fig.update_layout(title=f"Highest share of {'(weighted) ' if model == 'blend' else ''}members beyond the {word}, "
+                            f"by valid time (any grid point)",
                       yaxis=dict(title="% of members", range=[0, 100]), height=260 if phone else 290,
                       margin=dict(l=10, r=10, t=40, b=10))
     st.plotly_chart(fig, use_container_width=True, config=PLOT_CONFIG)
@@ -172,12 +208,12 @@ def render(refresh_button, presets, phone=False):
     # ---- map ---------------------------------------------------------------------
     default = int(np.argmax(peak)) if peak.max() > 0 else 0
     tsel = st.select_slider("Valid time (UTC)", options=list(range(len(valid))), value=default,
-                            format_func=lambda i: f"{valid[i]:%a %b %d %H}Z (day {fc['lead_hours'][i] / 24:g})",
+                            format_func=lambda i: f"{valid[i]:%a %b %d %H}Z (day {lead_days[i]:g})",
                             key=f"rec_t_{model}")
     show = st.radio("Map shows", ["Share of members beyond", "Most extreme member minus threshold"],
                     horizontal=True, key="rec_show")
     st.plotly_chart(_map(var, hi, word, data[:, tsel], thr[tsel], share[tsel], lat, lon, rec, which, slots[tsel],
-                         show, valid[tsel], MODELS[model], phone, grid), use_container_width=True, config=PLOT_CONFIG)
+                         show, valid[tsel], label, phone, grid, w), use_container_width=True, config=PLOT_CONFIG)
     n_any = int((share[tsel] > 0).sum())
     st.caption(f"{n_any} of {share[tsel].size} grid points have at least one member beyond the {word} at "
                f"{valid[tsel]:%b %d %H}Z. Hover a point for the forecast, the {word} and when it was set.")
@@ -195,7 +231,8 @@ def render(refresh_button, presets, phone=False):
                              key="rec_place")
     la, lo = presets[place]
     i, j = int(np.argmin(np.abs(lat - la))), int(np.argmin(np.abs(lon - lo)))
-    st.plotly_chart(_point_fig(var, data[:, :, i, j], valid, rec, slots, i, j, hi, phone,
+    groups = [(MODELS[m], data[owner == m][:, :, i, j], MODEL_COLORS[m]) for m in members_of]
+    st.plotly_chart(_point_fig(var, groups, valid, rec, slots, i, j, hi, phone,
                                f"{place} ({lat[i]:.2f}N, {-lon[j]:.2f}W)"),
                     use_container_width=True, config=PLOT_CONFIG)
 
@@ -214,7 +251,7 @@ def render(refresh_button, presets, phone=False):
     tab = pd.DataFrame(rows).sort_values("Most members beyond", ascending=False)
     with st.expander("Every preset place", expanded=False):
         table_image.show_table(st, tab.round(2), use_container_width=True, hide_index=True,
-                               title=f"{info['name']}: {MODELS[model]} vs the {word}",
+                               title=f"{info['name']}: {label} vs the {word}",
                                column_config={"Most members beyond": st.column_config.NumberColumn(
                                    "Most members beyond (%)", format="%.0f")})
     _how_it_works()
@@ -239,10 +276,11 @@ def _how_it_works():
             "so this counts members.")
 
 
-def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, when, model, phone, grid="fine"):
+def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, when, model, phone, grid="fine",
+         w=None):
     conv = DISPLAY[var][1]
     ext = np.nanmax(fc_t, axis=0) if hi else np.nanmin(fc_t, axis=0)
-    mean = np.nanmean(fc_t, axis=0)
+    mean = np.nanmean(fc_t, axis=0) if w is None else np.tensordot(w, np.nan_to_num(fc_t), axes=1)
     tkey = "max_time" if which == "max" else "min_time" if which == "min" else None
     when_set = (pd.to_datetime(rec[tkey][slot].ravel().astype("int64"), unit="h").strftime("%b %d, %Y %HZ")
                 .to_numpy().reshape(thr_t.shape) if tkey else np.full(thr_t.shape, "percentile", dtype=object))
@@ -280,20 +318,23 @@ def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, 
     return fig
 
 
-def _point_fig(var, series, valid, rec, slots, i, j, hi, phone, label):
-    """Members at one grid point by valid time, against the record and the percentile for each date."""
+def _point_fig(var, groups, valid, rec, slots, i, j, hi, phone, label):
+    """Members at one grid point by valid time (one box per model), against the record and the
+    percentile for each date. groups: [(name, [member, step] values, colour)]."""
     conv, u = DISPLAY[var][1], DISPLAY[var][0]
     lbl = [f"{t:%a %d %Hz}" for t in valid]
     fig = go.Figure()
-    if series.shape[0] > 1:
-        for k in range(len(valid)):
-            fig.add_trace(go.Box(y=conv(series[:, k]), x=[lbl[k]] * series.shape[0], name=lbl[k], boxpoints="all",
-                                 jitter=0.4, pointpos=0, marker=dict(size=3, color="#a0aec0"),
-                                 line=dict(color="#718096", width=1), fillcolor="rgba(160,174,192,0.15)",
-                                 showlegend=False, hoverinfo="y"))
-    else:
-        fig.add_trace(go.Scatter(x=lbl, y=conv(series[0]), mode="lines+markers", name="Forecast",
-                                 line=dict(color="#a0aec0", width=2)))
+    for name, series, color in groups:
+        if series.shape[0] > 1:
+            fig.add_trace(go.Box(y=conv(series.T.ravel()), x=np.repeat(lbl, series.shape[0]), name=name,
+                                 boxpoints="all", jitter=0.4, pointpos=0, marker=dict(size=3, color=color),
+                                 line=dict(color=color, width=1), fillcolor="rgba(160,174,192,0.12)",
+                                 offsetgroup=name, legendgroup=name, hoverinfo="y+name"))
+        else:
+            fig.add_trace(go.Scatter(x=lbl, y=conv(series[0]), mode="lines+markers", name=name,
+                                     line=dict(color=color, width=2)))
+    if len(groups) > 1:
+        fig.update_layout(boxmode="group")
     for key, name, col, dash in ((("max", "Record high", "#e53e3e", "solid"), ("p99", "99th percentile", "#ed8936", "dash"))
                                  if hi else (("min", "Record low", "#3182ce", "solid"), ("p01", "1st percentile", "#63b3ed", "dash"))):
         vals = R.unpack(rec[key], var)[slots, i, j]
