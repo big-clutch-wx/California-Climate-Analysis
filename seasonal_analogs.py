@@ -11,17 +11,27 @@ import pandas as pd
 
 MON = "JFMAMJJASOND"
 MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-WET_SEASON = "Oct-Apr (wet season)"
+WY_JUL = "Jul-Jun water year"
+WY_OCT = "Oct-Sep water year"
+CUSTOM = "Custom months"
+WINDOWS = {WY_JUL: [7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6],
+           WY_OCT: [10, 11, 12, 1, 2, 3, 4, 5, 6, 7, 8, 9]}
+WET_SEASON = WY_JUL                       # kept for older callers
 
 
-def _three(start):
-    return [(start + i - 1) % 12 + 1 for i in range(3)]
+def month_span(start, end):
+    """Months from start to end inclusive, going round the end of the year (Nov-Mar = 11,12,1,2,3)."""
+    n = (end - start) % 12 + 1
+    return [(start + i - 1) % 12 + 1 for i in range(n)]
 
 
-WINDOWS = {WET_SEASON: [10, 11, 12, 1, 2, 3, 4]}
-for _s in (11, 12, 1, 2, 3, 10, 9, 4, 5, 6, 7, 8):
-    _m = _three(_s)
-    WINDOWS["".join(MON[m - 1] for m in _m)] = _m
+def span_name(months):
+    if len(months) == 1:
+        return MONTH_NAMES[months[0] - 1]
+    if len(months) <= 6:
+        return "".join(MON[m - 1] for m in months)
+    return f"{MONTH_NAMES[months[0] - 1]}-{MONTH_NAMES[months[-1] - 1]}"
+
 
 # drivers that make sense as a season mean (MJO and the category-only indices are left out)
 DRIVERS = ["enso", "pdo", "soi", "qbo", "pna", "ao", "nao", "epo", "wpo", "aleu", "goa", "wcr", "eamt", "npj", "jlat"]
@@ -54,6 +64,8 @@ def season_span(months, year):
 
 def season_label(months, year):
     s, e = season_span(months, year)
+    if len(months) == 1:
+        return f"{s:%b %Y}"
     return f"{s:%b %Y}-{e:%b %Y}" if s.year != e.year else f"{s:%b}-{e:%b %Y}"
 
 

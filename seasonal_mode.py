@@ -57,14 +57,28 @@ def render(station_scope, refresh_button, meta, data_dir, phone=False):
 
     c1, c2, c3 = st.columns([1.2, 1, 1])
     with c1:
-        wname = st.selectbox("Season", list(sa.WINDOWS), key="sa_window",
-                             help="Three-month windows or the whole October-April wet season.")
+        choice = st.selectbox("Season", list(sa.WINDOWS) + [sa.CUSTOM], key="sa_window",
+                              help="Water years are named by the year they end in (Jul 2024-Jun 2025 is "
+                                   "2025). Custom picks any run of months; one that crosses the new year is "
+                                   "named by the year it ends in.")
     with c2:
         k = st.slider("Number of analog seasons", 3, 15, 8, key="sa_k")
     with c3:
         y_now = pd.Timestamp.today().year
         years = st.slider("Seasons from", 1950, y_now + 1, (1950, y_now + 1), key="sa_years")
-    months = sa.WINDOWS[wname]
+    if choice == sa.CUSTOM:
+        mc1, mc2, _ = st.columns([1, 1, 2])
+        with mc1:
+            m0 = st.selectbox("From", range(1, 13), index=10, format_func=lambda m: sa.MONTH_NAMES[m - 1],
+                              key="sa_m0")
+        with mc2:
+            m1 = st.selectbox("Through", range(1, 13), index=2, format_func=lambda m: sa.MONTH_NAMES[m - 1],
+                              key="sa_m1")
+        months = sa.month_span(m0, m1)
+        wname = sa.span_name(months)
+    else:
+        months = sa.WINDOWS[choice]
+        wname = choice
     keys = st.multiselect("Drivers to match", avail, default=[k_ for k_ in sa.DEFAULT_DRIVERS if k_ in avail],
                           format_func=lambda k_: osc.REGISTRY[k_].name, key="sa_keys",
                           help="ENSO is the driver with the most useful link to California's winter "
