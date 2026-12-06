@@ -182,13 +182,14 @@ def latest_reported_day(data_dir=".", min_stations=100):
     return pd.Timestamp(r[0]) if r else None
 
 
-_WIDE = None
+_LINES = {}
 
 
-def outline_trace():
-    """The coast/border/state lines over 29-45N, 129-111W as one Scatter trace (for gridded maps)."""
-    global _WIDE
-    if _WIDE is None:
-        _WIDE = _outline_xy((-129.0, -111.0, 29.0, 45.0), pad=0.5)
-    return go.Scatter(x=_WIDE[0], y=_WIDE[1], mode="lines", hoverinfo="skip",
+def outline_trace(box=(-129.0, -111.0, 29.0, 45.0)):
+    """The coast/border/state lines inside box (lon0, lon1, lat0, lat1) as one Scatter trace."""
+    box = tuple(float(b) for b in box)
+    if box not in _LINES:
+        _LINES[box] = _outline_xy(box, pad=0.5)
+    xy = _LINES[box]
+    return go.Scatter(x=xy[0], y=xy[1], mode="lines", hoverinfo="skip",
                       line=dict(color="#4a5568", width=1), showlegend=False, connectgaps=False)

@@ -55,8 +55,8 @@ def _npz(raw):
 
 
 @st.cache_data(ttl=24 * 3600, show_spinner="Loading the ERA5 records...", max_entries=8)
-def load_records(var):
-    return _npz(_get(f"era5/{var}.npz"))
+def load_records(var, grid="fine"):
+    return _npz(_get(f"era5/{R.GRIDS[grid]['subdir']}{var}.npz"))
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -68,9 +68,9 @@ def latest_meta(model, refresh=0):
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner="Loading the forecast...", max_entries=16)
-def load_forecast(run_dir, var):
+def load_forecast(run_dir, var, grid="fine"):
     path = run_dir[len("records/"):] if run_dir.startswith("records/") else run_dir
-    return _npz(_get(f"{path}/{var}.npz"))
+    return _npz(_get(f"{path}/{R.GRIDS[grid]['subdir']}{var}.npz"))
 
 
 def _fmt(var, v):
@@ -81,8 +81,8 @@ def render(refresh_button, presets, phone=False):
     st.header("Forecast vs records")
     st.caption(
         "How close the forecast members come to the highest or lowest value in the ERA5 record for the "
-        "date (1950 to now, every 00 and 12 UTC within a week either side of it), at every 0.25° grid point "
-        "over California and the coastal waters. A model's own biases matter here: a member beyond the "
+        "date (1950 to now, every 00 and 12 UTC within a week either side of it), at every grid point: 0.25° "
+        "for California and the West Coast, 1° for the two larger areas. A model's own biases matter here: a member beyond the "
         "record says the pattern is extreme, not that the number will verify exactly.")
 
     _, r = st.columns([4, 1])
@@ -95,13 +95,24 @@ def render(refresh_button, presets, phone=False):
                 "records step is deployed.")
         return
 
-    c1, c2, c3 = st.columns([1, 1.3, 1])
+    c0, c1, c2, c3 = st.columns([1.5, 0.9, 1.1, 0.9]) if not phone else (st.container(),) * 4
+    with c0:
+        view = st.selectbox("Map area", list(R.VIEWS), key="rec_view",
+                            help="California and the West Coast use the 0.25° grid. The two Pacific areas use "
+                                 "a 1° grid without 2 m temperature or 10 m wind, which at 1° would mostly "
+                                 "show terrain smoothing.")
+    la0, la1, lo0, lo1, grid = R.VIEWS[view]
     with c1:
         model = st.selectbox("Model", have, format_func=MODELS.get, key="rec_model")
     meta = metas[model]
+    gvars = (meta.get("grids") or {"fine": meta["vars"]}).get(grid, [])
+    if not gvars:
+        st.info(f"The {MODELS[model]} files do not have the {'1°' if grid == 'wide' else '0.25°'} grid yet "
+                "(the job writes it from its next run after the update).")
+        return
     with c2:
-        var = st.selectbox("Variable", [v for v in R.VARS if v in meta["vars"]],
-                           format_func=lambda v: R.VARS[v]["name"], key="rec_var")
+        var = st.selectbox("Variable", [v for v in R.VARS if v in gvars],
+                           format_func=lambda v: R.VARS[v]["name"], key=f"rec_var_{grid}")
     info = R.VARS[var]
     with c3:
         sides = (["Highs"] if info["high"] else []) + (["Lows"] if info["low"] else [])
@@ -113,18 +124,27 @@ def render(refresh_button, presets, phone=False):
                             "unusual values that are not records.")
 
     try:
-        rec = load_records(var)
+        rec = load_records(var, grid)
     except Exception as exc:  # noqa: BLE001
-        st.info(f"The ERA5 records for this variable are not in the bucket yet ({type(exc).__name__}). Build them "
-                "with build_records_era5.py and upload records_era5/*.npz to gs://cawn2/records/era5/.")
+        sub = R.GRIDS[grid]["subdir"]
+        st.info(f"The ERA5 records for this variable and map area are not in the bucket yet ({type(exc).__name__}). "
+                f"Build them with build_records_era5.py{' --grid wide' if grid == 'wide' else ''} and upload "
+                f"records_era5/{sub}*.npz to gs://cawn2/records/era5/{sub}.")
         return
-    fc = load_forecast(meta["dir"], var)
-    data = R.unpack(fc["data"], var)                      # [member, step, lat, lon]
+    fc = load_forecast(meta["dir"], var, grid)
     valid = pd.to_datetime(fc["valid_hours"].astype("int64"), unit="h")
-    if not (np.allclose(rec["lat"], fc["lat"]) and np.allclose(rec["lon"], fc["lon"])):
-        st.error("The forecast and the records are on different grids.")
+    if rec["lat"].shape != fc["lat"].shape or rec["lon"].shape != fc["lon"].shape or not (
+            np.allclose(rec["lat"], fc["lat"]) and np.allclose(rec["lon"], fc["lon"])):
+        st.info("The ERA5 records and this forecast are on different grids. The records in the bucket are probably "
+                "from before the West Coast grid change; rebuild them with build_records_era5.py.")
         return
-    lat, lon = fc["lat"].astype(float), fc["lon"].astype(float)
+    flat, flon = fc["lat"].astype(float), fc["lon"].astype(float)
+    iy = np.nonzero((flat >= la0 - 1e-6) & (flat <= la1 + 1e-6))[0]
+    ix = np.nonzero((flon >= lo0 - 1e-6) & (flon <= lo1 + 1e-6))[0]
+    lat, lon = flat[iy], flon[ix]
+    data = R.unpack(fc["data"][:, :, iy[0]:iy[-1] + 1, ix[0]:ix[-1] + 1], var)   # [member, step, lat, lon]
+    rec = {k: (v[:, iy[0]:iy[-1] + 1, ix[0]:ix[-1] + 1] if isinstance(v, np.ndarray) and v.ndim == 3 else v)
+           for k, v in rec.items()}
     slots = R.day_slot(valid)
     which = ("max" if against == "Record" else "p99") if hi else ("min" if against == "Record" else "p01")
     thr = R.unpack(rec[which], var)[slots]                # [step, lat, lon]
@@ -157,13 +177,17 @@ def render(refresh_button, presets, phone=False):
     show = st.radio("Map shows", ["Share of members beyond", "Most extreme member minus threshold"],
                     horizontal=True, key="rec_show")
     st.plotly_chart(_map(var, hi, word, data[:, tsel], thr[tsel], share[tsel], lat, lon, rec, which, slots[tsel],
-                         show, valid[tsel], MODELS[model], phone), use_container_width=True, config=PLOT_CONFIG)
+                         show, valid[tsel], MODELS[model], phone, grid), use_container_width=True, config=PLOT_CONFIG)
     n_any = int((share[tsel] > 0).sum())
     st.caption(f"{n_any} of {share[tsel].size} grid points have at least one member beyond the {word} at "
                f"{valid[tsel]:%b %d %H}Z. Hover a point for the forecast, the {word} and when it was set.")
 
     # ---- a place ------------------------------------------------------------------
     st.subheader("At a place")
+    if grid != "fine":
+        st.caption("The place chart and table use the 0.25° grid: pick California or West Coast as the map area.")
+        _how_it_works()
+        return
     names = list(presets)
     p1, p2 = st.columns([1, 2])
     with p1:
@@ -193,6 +217,10 @@ def render(refresh_button, presets, phone=False):
                                title=f"{info['name']}: {MODELS[model]} vs the {word}",
                                column_config={"Most members beyond": st.column_config.NumberColumn(
                                    "Most members beyond (%)", format="%.0f")})
+    _how_it_works()
+
+
+def _how_it_works():
     with st.expander("How this works"):
         st.markdown(
             "- **Records** come from ERA5 at 00 and 12 UTC since 1950. For each date they use every value within "
@@ -204,13 +232,14 @@ def render(refresh_button, presets, phone=False):
             "hPa) down to the surface (ERA5's surface pressure; for WN2 one estimated from sea-level pressure, "
             "temperature and terrain). EPS uses its own column water vapour and the AIFS models total column "
             "water, which also counts cloud water, so they run a little higher.\n"
-            "- **Grid**: forecasts and records are both on the same 0.25° grid. Mountains and valleys are smoothed "
-            "at this size, so a station can see more extreme values than its grid point.\n"
+            "- **Grids**: forecasts and records use the same grid points: 0.25° for California and the West Coast, "
+            "1° for the two Pacific areas (every 4th 0.25° point, not an average). Mountains and valleys are "
+            "smoothed even at 0.25°, so a station can see more extreme values than its grid point.\n"
             "- **Members vs mean**: an ensemble mean is smoother than any real day and rarely reaches records, "
             "so this counts members.")
 
 
-def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, when, model, phone):
+def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, when, model, phone, grid="fine"):
     conv = DISPLAY[var][1]
     ext = np.nanmax(fc_t, axis=0) if hi else np.nanmin(fc_t, axis=0)
     mean = np.nanmean(fc_t, axis=0)
@@ -240,12 +269,14 @@ def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, 
                           colorbar=dict(title=f"{u}<br>beyond"))
         title = (f"{model}: most extreme member {'above' if hi else 'below'} the {word} "
                  f"(positive = beyond it), {when:%a %b %d %H}Z")
-    fig = go.Figure([heat, station_map.outline_trace()])
+    half = 0.125 if grid == "fine" else 0.5
+    box = (lon[0] - half, lon[-1] + half, lat[0] - half, lat[-1] + half)
+    fig = go.Figure([heat, station_map.outline_trace(box)])
     fig.update_layout(title=title, height=560 if phone else 720, margin=dict(l=0, r=0, t=40, b=0),
                       plot_bgcolor="#f7fafc",
-                      xaxis=dict(range=[lon[0] - 0.125, lon[-1] + 0.125], visible=False, constrain="domain"),
-                      yaxis=dict(range=[lat[0] - 0.125, lat[-1] + 0.125], visible=False, constrain="domain",
-                                 scaleanchor="x", scaleratio=1 / np.cos(np.radians(37.0))))
+                      xaxis=dict(range=[box[0], box[1]], visible=False, constrain="domain"),
+                      yaxis=dict(range=[box[2], box[3]], visible=False, constrain="domain",
+                                 scaleanchor="x", scaleratio=1 / np.cos(np.radians((lat[0] + lat[-1]) / 2))))
     return fig
 
 

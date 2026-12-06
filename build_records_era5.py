@@ -1,7 +1,8 @@
 """
 build_records_era5.py - ERA5 records for the app's "Forecast vs records" mode.
 
-Reads 00 and 12 UTC ERA5 values of seven variables over 30-44N, 128-112W (0.25 degree) from
+Reads 00 and 12 UTC ERA5 values on one of two grids (records_defs.GRIDS): fine = 0.25 degree,
+30-50N, 140-110W, seven variables; wide = 1 degree, 20-65N, 180-90W, five variables. From
 ECMWF's ARCO stores, the same ones build_climate_indices.py uses, and for every calendar day and
 grid point keeps the highest and lowest value (with the date it happened) and the 1st and 99th
 percentiles, over all years within +-7 days of that date.
@@ -19,12 +20,14 @@ RUN
   python build_records_era5.py --test-year 2023   # read one year, print checks, write nothing else
   python build_records_era5.py                    # 1950 to now (resumable: years are cached)
   python build_records_era5.py --stats-only       # recompute the records from the cache
+  python build_records_era5.py --grid wide        # the 1 degree North Pacific grid (own cache/folder)
 
 It reads one year at a time and saves it in ./era5_records_cache/ (about 40 MB a year), so it can
 be stopped and restarted. ERA5 before 1950 has few upper-air observations, so --start defaults to
 1950. At the end it writes ./records_era5/<variable>.npz and terrain.npz. Upload with:
 
   gcloud storage cp records_era5/*.npz gs://cawn2/records/era5/
+  gcloud storage cp records_era5/wide/*.npz gs://cawn2/records/era5/wide/
 """
 
 import argparse
@@ -68,6 +71,9 @@ CHECK = {"msl": (950, 1060), "z500": (4800, 6100), "t2m": (-45, 55), "t850": (-3
          "ws250": (0, 120), "ws10": (0, 60), "pwat": (0, 80)}
 
 
+GRID = R.GRIDS["fine"]           # set from --grid in main()
+
+
 def level_da(pl, name, level):
     ldim = A.pick(A.LEVEL_NAMES, set(pl.coords) | set(pl.dims), "pressure-level coordinate")
     levels = np.asarray(pl[ldim].values, dtype=float)
@@ -98,29 +104,35 @@ def read_year(year, sfc, pl, names):
         return None
     common = s_t.intersection(p_t)
     si, pi = s_t.get_indexer(common), p_t.get_indexer(common)
+    LAT, LON, want = GRID["lat"], GRID["lon"], set(GRID["vars"])
+    skip = set() if "t2m" in want else {"t2m"}
+    skip |= set() if "ws10" in want else {"u10", "v10"}
     raw = {}
     for key, n in names["sfc"].items():
-        if n is None or (key == "sp" and names["sfc"].get("tcwv")):
+        if n is None or key in skip or (key == "sp" and names["sfc"].get("tcwv")):
             continue
-        raw[key] = BCI.read_box(sfc[n], std, slat, slon, ssl, R.LAT, R.LON)[si]
+        raw[key] = BCI.read_box(sfc[n], std, slat, slon, ssl, LAT, LON)[si]
     for key, n, lev in PL_WANT:
-        raw[key] = BCI.read_box(level_da(pl, names["pl"][n], lev), ptd, plat, plon, psl, R.LAT, R.LON)[pi]
+        raw[key] = BCI.read_box(level_da(pl, names["pl"][n], lev), ptd, plat, plon, psl, LAT, LON)[pi]
     if "tcwv" in raw:
         pwat = raw["tcwv"]                                 # kg/m2 = mm
     else:                                                  # same method as the WN2 forecasts
-        q = np.stack([BCI.read_box(level_da(pl, names["pl"]["q"], lev), ptd, plat, plon, psl, R.LAT, R.LON)[pi]
+        q = np.stack([BCI.read_box(level_da(pl, names["pl"]["q"], lev), ptd, plat, plon, psl, LAT, LON)[pi]
                       for lev in R.PWAT_LEVELS], axis=1)   # [time, level, lat, lon]
         pwat = R.pwat_from_levels(q, R.PWAT_LEVELS, raw["sp"])
     out = {
         "msl": raw["msl"] / 100.0,
         "z500": raw["z500"] / R.G,
-        "t2m": raw["t2m"] - 273.15,
         "t850": raw["t850"] - 273.15,
         "ws250": np.hypot(raw["u250"], raw["v250"]),
-        "ws10": np.hypot(raw["u10"], raw["v10"]),
         "pwat": pwat,
     }
-    for k, (lo, hi) in CHECK.items():
+    if "t2m" in want:
+        out["t2m"] = raw["t2m"] - 273.15
+    if "ws10" in want:
+        out["ws10"] = np.hypot(raw["u10"], raw["v10"])
+    for k in out:
+        lo, hi = CHECK[k]
         m = float(np.nanmean(out[k]))
         if not lo <= m <= hi:
             raise SystemExit(f"{year}: {k} averages {m:.1f} {R.VARS[k]['units']}, outside {lo}-{hi}. "
@@ -136,11 +148,12 @@ def terrain(sfc):
         return None
     da = sfc[name]
     da = da.isel({std: slice(0, 1)}) if std in da.dims else da.expand_dims({std: [0]})
-    return BCI.read_box(da, std, slat, slon, slice(0, 1), R.LAT, R.LON)[0] / R.G
+    return BCI.read_box(da, std, slat, slon, slice(0, 1), GRID["lat"], GRID["lon"])[0] / R.G
 
 
 def compute_stats(series_times, vals, key):
-    """[365, ny, nx] max, its time, min, its time, p01, p99 for one variable."""
+    """[365, ny, nx] max, its time, min, its time, p01, p99 for one variable. vals may be the packed
+    int16 series (unpacked one window at a time, which keeps memory down) or plain values."""
     slots = R.day_slot(series_times)
     t64 = series_times.values.astype("datetime64[h]").astype("int64")
     ny, nx = vals.shape[1:]
@@ -149,7 +162,11 @@ def compute_stats(series_times, vals, key):
             ("max_time", "int64"), ("min_time", "int64"))}
     for d in range(365):
         m = np.nonzero(R.window_mask(slots, d))[0]
-        v = vals[m].astype("float32")
+        if not len(m):                                     # only with a partial record
+            for n in ("max", "min", "p01", "p99"):
+                res[n][d] = np.nan
+            continue
+        v = R.unpack(vals[m], key) if vals.dtype == np.int16 else vals[m].astype("float32")
         imax, imin = np.nanargmax(v, axis=0), np.nanargmin(v, axis=0)
         res["max"][d] = np.take_along_axis(v, imax[None], 0)[0]
         res["min"][d] = np.take_along_axis(v, imin[None], 0)[0]
@@ -161,7 +178,7 @@ def compute_stats(series_times, vals, key):
 
 def write_stats(out_dir, key, res, years, n):
     np.savez_compressed(
-        out_dir / f"{key}.npz", lat=R.LAT.astype("float32"), lon=R.LON.astype("float32"),
+        out_dir / f"{key}.npz", lat=GRID["lat"].astype("float32"), lon=GRID["lon"].astype("float32"),
         max=R.pack(res["max"], key), min=R.pack(res["min"], key),
         p01=R.pack(res["p01"], key), p99=R.pack(res["p99"], key),
         max_time=res["max_time"].astype("int32"), min_time=res["min_time"].astype("int32"),
@@ -176,15 +193,23 @@ def main():
     ap.add_argument("--key")
     ap.add_argument("--start", type=int, default=1950)
     ap.add_argument("--end", type=int, default=9999)
-    ap.add_argument("--cache", default="era5_records_cache")
-    ap.add_argument("--out", default="records_era5")
+    ap.add_argument("--grid", choices=list(R.GRIDS), default="fine",
+                    help="fine: 0.25 deg West Coast, all variables; wide: 1 deg North Pacific, no 2 m/10 m")
+    ap.add_argument("--cache")
+    ap.add_argument("--out")
     ap.add_argument("--inspect", action="store_true")
     ap.add_argument("--test-year", type=int)
     ap.add_argument("--stats-only", action="store_true")
     args = ap.parse_args()
-    cache, out_dir = Path(args.cache), Path(args.out)
+    global GRID
+    GRID = R.GRIDS[args.grid]
+    sub = "" if args.grid == "fine" else f"_{args.grid}"
+    cache = Path(args.cache or f"era5_records_cache{sub}")
+    out_dir = Path(args.out or "records_era5") / GRID["subdir"]
     cache.mkdir(exist_ok=True)
-    out_dir.mkdir(exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    upload = f"gs://cawn2/records/era5/{GRID['subdir']}"
+    print(f"grid {args.grid}: {len(GRID['lat'])} x {len(GRID['lon'])} points, {', '.join(GRID['vars'])}")
 
     sfc = pl = None
     if not args.stats_only:
@@ -215,7 +240,7 @@ def main():
                 raise SystemExit("That year is not in the stores.")
             times, vals = got
             print(f"{args.test_year}: {len(times)} times read in {time.time() - t0:.0f} s")
-            j, i = int(np.argmin(np.abs(R.LON + 121.5))), int(np.argmin(np.abs(R.LAT - 38.5)))
+            j, i = int(np.argmin(np.abs(GRID["lon"] + 121.5))), int(np.argmin(np.abs(GRID["lat"] - 38.5)))
             for k, v in vals.items():
                 print(f"  {k:6s} mean {np.nanmean(v):8.1f}  min {np.nanmin(v):8.1f}  max {np.nanmax(v):8.1f}  "
                       f"Sacramento-area mean {np.nanmean(v[:, i, j]):8.1f} {R.VARS[k]['units']}")
@@ -224,14 +249,18 @@ def main():
         h = terrain(sfc)
         if h is not None:
             np.savez_compressed(out_dir / "terrain.npz", orog=h.astype("float32"),
-                                lat=R.LAT.astype("float32"), lon=R.LON.astype("float32"))
+                                lat=GRID["lat"].astype("float32"), lon=GRID["lon"].astype("float32"))
             print(f"terrain: max {np.nanmax(h):.0f} m")
         std = BCI.dims(sfc)[0]
         last_year = int(pd.DatetimeIndex(sfc[std].values).year.max())
         for year in range(args.start, min(args.end, last_year) + 1):
             f = cache / f"rec_{year}.npz"
             if year < last_year and f.exists():
-                continue
+                with np.load(f) as z:
+                    ok = z[GRID["vars"][0]].shape[1:] == (len(GRID["lat"]), len(GRID["lon"]))
+                if ok:
+                    continue
+                print(f"{year}: cached on a different grid; reading again")
             t0 = time.time()
             print(f"{year}: reading ...", flush=True)
             got = read_year(year, sfc, pl, names)
@@ -249,19 +278,19 @@ def main():
         raise SystemExit("No cached years to build records from.")
     years = (int(files[0].stem.split("_")[1]), int(files[-1].stem.split("_")[1]))
     print(f"computing records from {years[0]}-{years[1]} ({len(files)} years)")
-    for key in R.VARS:
+    for key in GRID["vars"]:
         hours, parts = [], []
         for f in files:
             with np.load(f) as z:
                 hours.append(z["hours"])
                 parts.append(z[key])
         times = pd.DatetimeIndex(np.concatenate(hours).astype("datetime64[h]"))
-        vals = R.unpack(np.concatenate(parts), key)
+        vals = np.concatenate(parts)                   # int16; unpacked per window
         t0 = time.time()
         res = compute_stats(times, vals, key)
         write_stats(out_dir, key, res, years, len(times))
         print(f"  {key}: {len(times)} times, done in {time.time() - t0:.0f} s")
-    print(f"Wrote {out_dir}/*.npz. Upload with:\n  gcloud storage cp {out_dir}/*.npz gs://cawn2/records/era5/")
+    print(f"Wrote {out_dir}/*.npz. Upload with:\n  gcloud storage cp {out_dir}/*.npz {upload}")
 
 
 if __name__ == "__main__":

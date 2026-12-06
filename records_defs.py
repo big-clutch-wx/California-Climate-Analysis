@@ -3,7 +3,10 @@ records_defs.py - shared by build_records_era5.py (ERA5 history), the wn2 job's 
 (forecasts) and the app's records_mode.py, so all three use the same grid, variables and units.
 Keep the copy in the job folder identical.
 
-Grid: 0.25 degree, 30-44N, 128-112W (California, Nevada's west edge and the coastal waters).
+Two grids:
+  fine  0.25 degree, 30-50N, 140-110W (the West Coast domain; California is a view of it), all variables
+  wide  1 degree, 20-65N, 180-90W (North Pacific to North America; also the Northeast Pacific view),
+        large-scale variables only (no 2 m temperature or 10 m wind)
 Times: 00 and 12 UTC only. 00 UTC is late afternoon in California, so it carries the warm end of
 2 m temperature and 12 UTC (early morning) the cold end.
 Records for a calendar day use every 00/12 UTC value within +-WINDOW days of it in every year.
@@ -12,8 +15,25 @@ Records for a calendar day use every 00/12 UTC value within +-WINDOW days of it 
 import numpy as np
 import pandas as pd
 
-LAT = np.round(np.arange(30.0, 44.0 + 1e-6, 0.25), 2)       # 57, ascending
-LON = np.round(np.arange(-128.0, -112.0 + 1e-6, 0.25), 2)   # 65, -180..180
+def _axis(a, b, step):
+    return np.round(np.arange(a, b + 1e-6, step), 2)
+
+
+GRIDS = {
+    "fine": dict(lat=_axis(30.0, 50.0, 0.25), lon=_axis(-140.0, -110.0, 0.25),           # 81 x 121
+                 vars=("msl", "z500", "t2m", "t850", "ws250", "ws10", "pwat"), subdir=""),
+    "wide": dict(lat=_axis(20.0, 65.0, 1.0), lon=_axis(-180.0, -90.0, 1.0),              # 46 x 91
+                 vars=("msl", "z500", "t850", "ws250", "pwat"), subdir="wide/"),
+}
+LAT, LON = GRIDS["fine"]["lat"], GRIDS["fine"]["lon"]        # ascending; lon in -180..180
+
+# map areas offered in the app: (lat0, lat1, lon0, lon1, grid). Names match analogs.DOMAINS.
+VIEWS = {
+    "California (30-44N, 128-112W)": (30.0, 44.0, -128.0, -112.0, "fine"),
+    "West Coast (30-50N, 140-110W)": (30.0, 50.0, -140.0, -110.0, "fine"),
+    "Northeast Pacific / West Coast (25-55N, 170-110W)": (25.0, 55.0, -170.0, -110.0, "wide"),
+    "North Pacific to North America (20-65N, 180-90W)": (20.0, 65.0, -180.0, -90.0, "wide"),
+}
 WINDOW = 7
 G = 9.80665
 RD = 287.04
