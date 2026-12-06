@@ -7,7 +7,8 @@ grid point keeps the highest and lowest value (with the date it happened) and th
 percentiles, over all years within +-7 days of that date.
 
     sea-level pressure, 500 hPa height, 2 m temperature, 850 hPa temperature,
-    250 hPa wind speed, 10 m wind speed, precipitable water (total column water vapour)
+    250 hPa wind speed, 10 m wind speed, precipitable water (the store's column water vapour if it has
+    one; otherwise humidity on 8 pressure levels down to the surface pressure, as for WN2)
 
 SETUP: the same as build_climate_indices.py (CDS key in ~/.cdsapirc, and
        pip install xarray zarr fsspec aiohttp requests numpy pandas truststore).
@@ -50,12 +51,15 @@ SFC_NAMES = {
     "u10": ("10m_u_component_of_wind", "u10", "10u"),
     "v10": ("10m_v_component_of_wind", "v10", "10v"),
     "tcwv": ("total_column_water_vapour", "tcwv"),
+    "sp": ("surface_pressure", "sp"),
 }
+OPTIONAL_SFC = {"tcwv", "sp"}      # PWAT needs tcwv, or else sp plus humidity on levels
 PL_NAMES = {
     "z": ("geopotential", "z"),
     "t": ("temperature", "t"),
     "u": ("u_component_of_wind", "u"),
     "v": ("v_component_of_wind", "v"),
+    "q": ("specific_humidity", "q"),
 }
 PL_WANT = [("z500", "z", 500), ("t850", "t", 850), ("u250", "u", 250), ("v250", "v", 250)]
 
@@ -96,9 +100,17 @@ def read_year(year, sfc, pl, names):
     si, pi = s_t.get_indexer(common), p_t.get_indexer(common)
     raw = {}
     for key, n in names["sfc"].items():
+        if n is None or (key == "sp" and names["sfc"].get("tcwv")):
+            continue
         raw[key] = BCI.read_box(sfc[n], std, slat, slon, ssl, R.LAT, R.LON)[si]
     for key, n, lev in PL_WANT:
         raw[key] = BCI.read_box(level_da(pl, names["pl"][n], lev), ptd, plat, plon, psl, R.LAT, R.LON)[pi]
+    if "tcwv" in raw:
+        pwat = raw["tcwv"]                                 # kg/m2 = mm
+    else:                                                  # same method as the WN2 forecasts
+        q = np.stack([BCI.read_box(level_da(pl, names["pl"]["q"], lev), ptd, plat, plon, psl, R.LAT, R.LON)[pi]
+                      for lev in R.PWAT_LEVELS], axis=1)   # [time, level, lat, lon]
+        pwat = R.pwat_from_levels(q, R.PWAT_LEVELS, raw["sp"])
     out = {
         "msl": raw["msl"] / 100.0,
         "z500": raw["z500"] / R.G,
@@ -106,7 +118,7 @@ def read_year(year, sfc, pl, names):
         "t850": raw["t850"] - 273.15,
         "ws250": np.hypot(raw["u250"], raw["v250"]),
         "ws10": np.hypot(raw["u10"], raw["v10"]),
-        "pwat": raw["tcwv"],                               # kg/m2 = mm
+        "pwat": pwat,
     }
     for k, (lo, hi) in CHECK.items():
         m = float(np.nanmean(out[k]))
@@ -181,7 +193,10 @@ def main():
         sfc = A.open_store(BCI.SFC_URL, key)
         names = {"sfc": {k: BCI.find(v, sfc) for k, v in SFC_NAMES.items()},
                  "pl": {k: BCI.find(v, pl) for k, v in PL_NAMES.items()}}
-        missing = [f"{g}:{k}" for g in names for k, v in names[g].items() if v is None]
+        missing = [f"{g}:{k}" for g in names for k, v in names[g].items()
+                   if v is None and not (g == "sfc" and k in OPTIONAL_SFC) and k != "q"]
+        if not names["sfc"].get("tcwv") and not (names["sfc"].get("sp") and names["pl"].get("q")):
+            missing.append("PWAT (needs sfc:tcwv, or sfc:sp and pl:q)")
         if args.inspect or missing:
             for label, ds in (("single levels", sfc), ("pressure levels", pl)):
                 t, la, lo = BCI.dims(ds)
