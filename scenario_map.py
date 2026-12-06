@@ -19,6 +19,7 @@ APP_DIR = Path(__file__).resolve().parent
 MAP_LINES = APP_DIR / "assets" / "map_lines.npz"
 SITE = "caclimateanalysis.streamlit.app"
 
+DPI = 200                                      # PNG resolution; the page shows it at column width
 LEVELS = np.arange(-42, 42.1, 3.0)            # anomaly shading edges, dam
 FINE_LEVELS = np.arange(-21, 21.1, 1.5)       # for averages over many days, which are weaker
 HEIGHT_LEVELS = np.arange(432, 636, 6.0)      # absolute height contours, dam
@@ -167,5 +168,5 @@ def panels_png(panels, lat, lon, ncols=2, domain=None, colorbar_label="", footer
     if footer:
         fig.text(0.5, 0.08 / H, footer, ha="center", va="bottom", fontsize=7.5, color="#555555")
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=100, facecolor="white")
+    fig.savefig(buf, format="png", dpi=DPI, facecolor="white")
     return buf.getvalue()
