@@ -199,7 +199,8 @@ def render(refresh_button, presets, phone=False):
     fig = go.Figure(go.Bar(x=lbl, y=peak, marker_color="#dd6b20" if hi else "#3182ce",
                            customdata=any_pts, hovertemplate="%{x}<br>highest share %{y:.0f}% of members"
                                                              "<br>%{customdata} grid points with any member<extra></extra>"))
-    fig.update_layout(title=f"Highest share of {'(weighted) ' if model == 'blend' else ''}members beyond the {word}, "
+    fig.update_layout(title=f"{label} {info['name']}: highest share of {'(weighted) ' if model == 'blend' else ''}"
+                            f"members beyond the {word}, "
                             f"by valid time (any grid point)",
                       yaxis=dict(title="% of members", range=[0, 100]), height=260 if phone else 290,
                       margin=dict(l=10, r=10, t=40, b=10))
@@ -298,19 +299,20 @@ def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, 
               [[0, "#ebf8ff"], [0.3, "#63b3ed"], [0.6, "#3182ce"], [1, "#44337a"]])
         heat = go.Heatmap(z=z, x=lon, y=lat, zmin=0, zmax=100, colorscale=cs, customdata=cd, hovertemplate=hover,
                           colorbar=dict(title="% of<br>members"), hoverongaps=False)
-        title = f"{model}: share of members beyond the {word}, {when:%a %b %d %H}Z"
+        what = f"Share of members beyond the {word}"
     else:
         diff = conv(ext) - conv(thr_t) if hi else conv(thr_t) - conv(ext)
         lim = float(np.nanpercentile(np.abs(diff), 98)) or 1.0
         heat = go.Heatmap(z=diff, x=lon, y=lat, zmid=0, zmin=-lim, zmax=lim,
                           colorscale="RdBu_r" if hi else "RdBu", customdata=cd, hovertemplate=hover,
                           colorbar=dict(title=f"{u}<br>beyond"))
-        title = (f"{model}: most extreme member {'above' if hi else 'below'} the {word} "
-                 f"(positive = beyond it), {when:%a %b %d %H}Z")
+        what = f"Most extreme member {'above' if hi else 'below'} the {word} (positive = beyond it)"
+    title = (f"<b>{R.VARS[var]['name']}</b> · {model} · valid {when:%a %b %d %H}Z"
+             f"<br><span style='font-size:12px'>{what}, ERA5 records for the date</span>")
     half = 0.125 if grid == "fine" else 0.5
     box = (lon[0] - half, lon[-1] + half, lat[0] - half, lat[-1] + half)
     fig = go.Figure([heat, station_map.outline_trace(box)])
-    fig.update_layout(title=title, height=560 if phone else 720, margin=dict(l=0, r=0, t=40, b=0),
+    fig.update_layout(title=title, height=560 if phone else 720, margin=dict(l=0, r=0, t=64, b=0),
                       plot_bgcolor="#f7fafc",
                       xaxis=dict(range=[box[0], box[1]], visible=False, constrain="domain"),
                       yaxis=dict(range=[box[2], box[3]], visible=False, constrain="domain",
@@ -345,7 +347,7 @@ def _point_fig(var, groups, valid, rec, slots, i, j, hi, phone, label):
         fig.add_trace(go.Scatter(x=lbl, y=conv(vals), mode="lines", name=name, text=txt,
                                  line=dict(color=col, width=2.5, dash=dash, shape="hvh"),
                                  hovertemplate="%{y:.1f} " + u + ("<br>%{text}" if txt else "") + "<extra>" + name + "</extra>"))
-    fig.update_layout(title=f"{label}: members by valid time vs the record for each date",
+    fig.update_layout(title=f"{label}: {R.VARS[var]['name']} members by valid time vs the record for each date",
                       yaxis_title=f"{R.VARS[var]['name']} ({u})", height=380 if phone else 440,
                       margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.18))
     return fig
