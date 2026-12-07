@@ -25,6 +25,7 @@ import table_image
 
 BASE = os.environ.get("RECORDS_BASE", "https://storage.googleapis.com/cawn2/records/")
 MODELS = {"eps": "EPS", "aifs-ens": "AIFS-ENS", "wn2": "WN2", "aifs-single": "AIFS (single run)"}
+PERIODS = {"Daily": "", "Monthly": "m_", "Yearly": "y_"}     # key prefix in the ERA5 records files
 BLEND = ("eps", "aifs-ens", "wn2")          # same as the forecast modes' blend: no single-run AIFS
 BLEND_LABEL = "Blend (EPS + AIFS-ENS + WN2)"
 MODEL_COLORS = {"eps": "#4fd1c5", "aifs-ens": "#ed8936", "wn2": "#9f7aea", "aifs-single": "#a0aec0"}
@@ -83,8 +84,8 @@ def _fmt(var, v):
 def render(refresh_button, presets, phone=False):
     st.header("Forecast vs records")
     st.caption(
-        "How close the forecast members come to the highest or lowest value in the ERA5 record for the "
-        "date (1950 to now, every 00 and 12 UTC within a week either side of it), at every grid point: 0.25° "
+        "How close the forecast members come to the highest or lowest value in the ERA5 record (1950 to now, "
+        "00 and 12 UTC) for the date, the month or the whole year, at every grid point: 0.25° "
         "for California and the West Coast, 1° for the two larger areas. A model's own biases matter here: a member beyond the "
         "record says the pattern is extreme, not that the number will verify exactly.")
 
@@ -128,9 +129,16 @@ def render(refresh_button, presets, phone=False):
         side = st.radio("Records", sides, horizontal=True, key=f"rec_side_{var}",
                         index=sides.index("Lows") if var == "msl" else 0)
     hi = side == "Highs"
-    against = st.radio("Compare with", ["Record", "99th / 1st percentile"], horizontal=True, key="rec_against",
-                       help="The percentile is reached a few times a year somewhere near any date, so it shows "
-                            "unusual values that are not records.")
+    k1, k2 = st.columns([1, 1.3]) if not phone else (st.container(), st.container())
+    with k1:
+        period = st.radio("Records for", list(PERIODS), horizontal=True, key="rec_period",
+                          help="Daily: every value within 7 days either side of the date, in every year. Monthly: "
+                               "every value in that calendar month. Yearly: every value at any time of year (the "
+                               "all-time record).")
+    with k2:
+        against = st.radio("Compare with", ["Record", "99th / 1st percentile"], horizontal=True, key="rec_against",
+                           help="The percentile is reached a few times a year somewhere near any date, so it shows "
+                                "unusual values that are not records.")
 
     try:
         rec = load_records(var, grid)
@@ -176,13 +184,23 @@ def render(refresh_button, presets, phone=False):
     lead_days = (valid - newest) / pd.Timedelta(days=1)
     rec = {k: (v[:, iy[0]:iy[-1] + 1, ix[0]:ix[-1] + 1] if isinstance(v, np.ndarray) and v.ndim == 3 else v)
            for k, v in rec.items()}
-    slots = R.day_slot(valid)
+    pre = PERIODS[period]
+    if pre + "max" not in rec:
+        st.info("These ERA5 records files have daily records only. Run build_records_era5.py --stats-only again "
+                "(no new download) and upload the files to get monthly and yearly records.")
+        return
+    # the record that applies at each valid time: [step, lat, lon] for each of max, min, p01, p99, *_time
+    idx = {"": R.day_slot(valid), "m_": valid.month.to_numpy() - 1, "y_": np.zeros(len(valid), int)}[pre]
+    recv = {k: rec[pre + k][idx] for k in ("max", "min", "p01", "p99", "max_time", "min_time")}
+    slots = np.arange(len(valid))                         # recv is already per valid time
     which = ("max" if against == "Record" else "p99") if hi else ("min" if against == "Record" else "p01")
-    thr = R.unpack(rec[which], var)[slots]                # [step, lat, lon]
+    thr = R.unpack(recv[which], var)                      # [step, lat, lon]
     beyond = data > thr[None] if hi else data < thr[None]
     share = 100.0 * np.tensordot(w, beyond.astype("float32"), axes=1)   # [step, lat, lon], weighted
     years = f"{int(rec['first_year'])}-{int(rec['last_year'])}"
-    word = ("record " + ("high" if hi else "low")) if against == "Record" else ("99th percentile" if hi else "1st percentile")
+    scope = {"": "daily", "m_": "monthly", "y_": "all-time"}[pre]
+    word = (f"{scope} record " + ("high" if hi else "low")) if against == "Record" else \
+        (("99th" if hi else "1st") + f" percentile ({ {'': 'date', 'm_': 'month', 'y_': 'year'}[pre] })")
     label = BLEND_LABEL if model == "blend" else MODELS[model]
     runs = ", ".join(f"{MODELS[m]} {pd.Timestamp(metas[m]['init_utc']):%b %d %H}Z ({int(np.sum(owner == m))})"
                      for m in members_of)
@@ -213,8 +231,8 @@ def render(refresh_button, presets, phone=False):
                             key=f"rec_t_{model}")
     show = st.radio("Map shows", ["Share of members beyond", "Most extreme member minus threshold"],
                     horizontal=True, key="rec_show")
-    st.plotly_chart(_map(var, hi, word, data[:, tsel], thr[tsel], share[tsel], lat, lon, rec, which, slots[tsel],
-                         show, valid[tsel], label, phone, grid, w), use_container_width=True, config=PLOT_CONFIG)
+    st.plotly_chart(_map(var, hi, word, data[:, tsel], thr[tsel], share[tsel], lat, lon, recv, which, tsel,
+                         show, valid[tsel], label, phone, grid, w, years), use_container_width=True, config=PLOT_CONFIG)
     n_any = int((share[tsel] > 0).sum())
     st.caption(f"{n_any} of {share[tsel].size} grid points have at least one member beyond the {word} at "
                f"{valid[tsel]:%b %d %H}Z. Hover a point for the forecast, the {word} and when it was set.")
@@ -233,8 +251,8 @@ def render(refresh_button, presets, phone=False):
     la, lo = presets[place]
     i, j = int(np.argmin(np.abs(lat - la))), int(np.argmin(np.abs(lon - lo)))
     groups = [(MODELS[m], data[owner == m][:, :, i, j], MODEL_COLORS[m]) for m in members_of]
-    st.plotly_chart(_point_fig(var, groups, valid, rec, slots, i, j, hi, phone,
-                               f"{place} ({lat[i]:.2f}N, {-lon[j]:.2f}W)"),
+    st.plotly_chart(_point_fig(var, groups, valid, recv, slots, i, j, hi, phone,
+                               f"{place} ({lat[i]:.2f}N, {-lon[j]:.2f}W)", scope),
                     use_container_width=True, config=PLOT_CONFIG)
 
     rows = []
@@ -261,9 +279,10 @@ def render(refresh_button, presets, phone=False):
 def _how_it_works():
     with st.expander("How this works"):
         st.markdown(
-            "- **Records** come from ERA5 at 00 and 12 UTC since 1950. For each date they use every value within "
-            "7 days either side in every year, so a record for Dec 10 covers Dec 3-17. Records set before 1950 "
-            "are not included.\n"
+            "- **Records** come from ERA5 at 00 and 12 UTC since 1950. **Daily** records use every value within 7 "
+            "days either side of the date in every year, so a record for Dec 10 covers Dec 3-17. **Monthly** "
+            "records use every value in that calendar month, and **yearly** ones every value at any time of year "
+            "(the all-time record for the grid point). Records set before 1950 are not included.\n"
             "- **2 m temperature**: 00 UTC is late afternoon in California and 12 UTC early morning, so the "
             "highs and lows compare with afternoon and early-morning values, not true daily extremes.\n"
             "- **Precipitable water**: ERA5 and WN2 are integrated from humidity on 8 pressure levels (1000-300 "
@@ -278,7 +297,7 @@ def _how_it_works():
 
 
 def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, when, model, phone, grid="fine",
-         w=None):
+         w=None, years=""):
     conv = DISPLAY[var][1]
     ext = np.nanmax(fc_t, axis=0) if hi else np.nanmin(fc_t, axis=0)
     mean = np.nanmean(fc_t, axis=0) if w is None else np.tensordot(w, np.nan_to_num(fc_t), axes=1)
@@ -308,7 +327,7 @@ def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, 
                           colorbar=dict(title=f"{u}<br>beyond"))
         what = f"Most extreme member {'above' if hi else 'below'} the {word} (positive = beyond it)"
     title = (f"<b>{R.VARS[var]['name']}</b> · {model} · valid {when:%a %b %d %H}Z"
-             f"<br><span style='font-size:12px'>{what}, ERA5 records for the date</span>")
+             f"<br><span style='font-size:12px'>{what}, ERA5 {years}</span>")
     half = 0.125 if grid == "fine" else 0.5
     box = (lon[0] - half, lon[-1] + half, lat[0] - half, lat[-1] + half)
     fig = go.Figure([heat, station_map.outline_trace(box)])
@@ -320,7 +339,7 @@ def _map(var, hi, word, fc_t, thr_t, share_t, lat, lon, rec, which, slot, show, 
     return fig
 
 
-def _point_fig(var, groups, valid, rec, slots, i, j, hi, phone, label):
+def _point_fig(var, groups, valid, rec, slots, i, j, hi, phone, label, scope="daily"):
     """Members at one grid point by valid time (one box per model), against the record and the
     percentile for each date. groups: [(name, [member, step] values, colour)]."""
     conv, u = DISPLAY[var][1], DISPLAY[var][0]
@@ -337,8 +356,9 @@ def _point_fig(var, groups, valid, rec, slots, i, j, hi, phone, label):
                                      line=dict(color=color, width=2)))
     if len(groups) > 1:
         fig.update_layout(boxmode="group")
-    for key, name, col, dash in ((("max", "Record high", "#e53e3e", "solid"), ("p99", "99th percentile", "#ed8936", "dash"))
-                                 if hi else (("min", "Record low", "#3182ce", "solid"), ("p01", "1st percentile", "#63b3ed", "dash"))):
+    sc = scope.capitalize()
+    for key, name, col, dash in (((("max", f"{sc} record high", "#e53e3e", "solid"), ("p99", "99th percentile", "#ed8936", "dash"))
+                                 if hi else (("min", f"{sc} record low", "#3182ce", "solid"), ("p01", "1st percentile", "#63b3ed", "dash")))):
         vals = R.unpack(rec[key], var)[slots, i, j]
         txt = None
         if key in ("max", "min"):
@@ -347,7 +367,7 @@ def _point_fig(var, groups, valid, rec, slots, i, j, hi, phone, label):
         fig.add_trace(go.Scatter(x=lbl, y=conv(vals), mode="lines", name=name, text=txt,
                                  line=dict(color=col, width=2.5, dash=dash, shape="hvh"),
                                  hovertemplate="%{y:.1f} " + u + ("<br>%{text}" if txt else "") + "<extra>" + name + "</extra>"))
-    fig.update_layout(title=f"{label}: {R.VARS[var]['name']} members by valid time vs the record for each date",
+    fig.update_layout(title=f"{label}: {R.VARS[var]['name']} members by valid time vs the {scope} record",
                       yaxis_title=f"{R.VARS[var]['name']} ({u})", height=380 if phone else 440,
                       margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.18))
     return fig

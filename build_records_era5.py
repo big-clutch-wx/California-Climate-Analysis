@@ -161,41 +161,61 @@ def terrain(sfc):
     return BCI.read_box(da, std, slat, slon, slice(0, 1), GRID["lat"], GRID["lon"])[0] / R.G
 
 
-def compute_stats(series_times, vals, key):
-    """[365, ny, nx] max, its time, min, its time, p01, p99 for one variable. vals may be the packed
-    int16 series (unpacked one window at a time, which keeps memory down) or plain values."""
+def _reduce(v, tt):
+    """max, min, their times, p01 and p99 over axis 0 of v [time, ...]; tt the times (hours)."""
+    imax, imin = np.nanargmax(v, axis=0), np.nanargmin(v, axis=0)
+    p01, p99 = np.nanpercentile(v, [1, 99], axis=0)
+    return (np.take_along_axis(v, imax[None], 0)[0], np.take_along_axis(v, imin[None], 0)[0],
+            tt[imax], tt[imin], p01, p99)
+
+
+NAMES = ("max", "min", "max_time", "min_time", "p01", "p99")
+
+
+def compute_stats(series_times, vals, key, row_block=8):
+    """Records for one variable, three ways:
+        daily    [365, ny, nx]  every value within +-WINDOW days of the calendar day
+        monthly  [12, ny, nx]   every value in that calendar month
+        yearly   [1, ny, nx]    every value (the all-time record)
+    each with max, min, their times (hours since 1970), p01 and p99 (names prefixed m_ and y_ for
+    monthly and yearly). vals may be packed int16 (unpacked a piece at a time to keep memory down)."""
     slots = R.day_slot(series_times)
+    months = series_times.month.to_numpy()
     t64 = series_times.values.astype("datetime64[h]").astype("int64")
     ny, nx = vals.shape[1:]
-    res = {n: np.zeros((365, ny, nx), dtype=d) for n, d in
-           (("max", "float32"), ("min", "float32"), ("p01", "float32"), ("p99", "float32"),
-            ("max_time", "int64"), ("min_time", "int64"))}
-    for d in range(365):
-        m = np.nonzero(R.window_mask(slots, d))[0]
-        if not len(m):                                     # only with a partial record
-            for n in ("max", "min", "p01", "p99"):
-                res[n][d] = np.nan
+    unpack = (lambda x: R.unpack(x, key)) if vals.dtype == np.int16 else (lambda x: x.astype("float32"))
+
+    def empty(n):
+        return {k: np.full((n, ny, nx), np.nan if "time" not in k else 0,
+                           dtype="int64" if "time" in k else "float32") for k in NAMES}
+
+    res = {"": empty(365), "m_": empty(12), "y_": empty(1)}
+    groups = [("", d, np.nonzero(R.window_mask(slots, d))[0]) for d in range(365)]
+    groups += [("m_", m - 1, np.nonzero(months == m)[0]) for m in range(1, 13)]
+    for pre, i, idx in groups:
+        if not len(idx):                                   # only with a partial record
             continue
-        v = R.unpack(vals[m], key) if vals.dtype == np.int16 else vals[m].astype("float32")
-        imax, imin = np.nanargmax(v, axis=0), np.nanargmin(v, axis=0)
-        res["max"][d] = np.take_along_axis(v, imax[None], 0)[0]
-        res["min"][d] = np.take_along_axis(v, imin[None], 0)[0]
-        res["max_time"][d] = t64[m][imax]
-        res["min_time"][d] = t64[m][imin]
-        res["p01"][d], res["p99"][d] = np.nanpercentile(v, [1, 99], axis=0)
-    return res
+        for k, x in zip(NAMES, _reduce(unpack(vals[idx]), t64[idx])):
+            res[pre][k][i] = x
+    for r0 in range(0, ny, row_block):                     # all-time: a few rows at a time
+        r1 = min(ny, r0 + row_block)
+        for k, x in zip(NAMES, _reduce(unpack(vals[:, r0:r1]), t64)):
+            res["y_"][k][0, r0:r1] = x
+    return {pre + k: v for pre, d in res.items() for k, v in d.items()}
 
 
 def write_stats(out_dir, key, res, years, n):
+    arrays = {}
+    for name, v in res.items():
+        arrays[name] = v.astype("int32") if name.endswith("_time") else R.pack(v, key)
     np.savez_compressed(
         out_dir / f"{key}.npz", lat=GRID["lat"].astype("float32"), lon=GRID["lon"].astype("float32"),
-        max=R.pack(res["max"], key), min=R.pack(res["min"], key),
-        p01=R.pack(res["p01"], key), p99=R.pack(res["p99"], key),
-        max_time=res["max_time"].astype("int32"), min_time=res["min_time"].astype("int32"),
+        **arrays,
         scale=np.int32(R.VARS[key]["scale"]), units=np.array(R.VARS[key]["units"]),
         first_year=np.int32(years[0]), last_year=np.int32(years[1]), samples=np.int32(n),
         window_days=np.int32(R.WINDOW), times_utc=np.array("00,12"),
-        note=np.array("max_time/min_time: hours since 1970-01-01 UTC"))
+        note=np.array("max/min/p01/p99 [365 days]; m_* [12 months]; y_* [1, all-time]. "
+                      "*_time: hours since 1970-01-01 UTC"))
 
 
 def main():
