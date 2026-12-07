@@ -21,6 +21,12 @@ RUN
   python build_records_era5.py                    # 1950 to now (resumable: years are cached)
   python build_records_era5.py --stats-only       # recompute the records from the cache
   python build_records_era5.py --grid wide        # the 1 degree North Pacific grid (own cache/folder)
+
+To go faster, run several windows, each on its own years, with --no-stats, then the records once:
+  python build_records_era5.py --start 1950 --end 1974 --no-stats
+  python build_records_era5.py --start 1975 --end 1999 --no-stats
+  python build_records_era5.py --start 2000 --no-stats
+  python build_records_era5.py --stats-only
   python build_records_era5.py --start 1990 --end 2005 --download-only
         # an extra window filling part of the cache in parallel; afterwards one normal run (or
         # --stats-only) computes the records from every cached year
@@ -34,6 +40,7 @@ be stopped and restarted. ERA5 before 1950 has few upper-air observations, so --
 """
 
 import argparse
+import os
 import time
 from pathlib import Path
 
@@ -203,6 +210,9 @@ def main():
     ap.add_argument("--inspect", action="store_true")
     ap.add_argument("--test-year", type=int)
     ap.add_argument("--stats-only", action="store_true")
+    ap.add_argument("--no-stats", action="store_true",
+                    help="only download and cache years; for several windows each given its own --start/--end. "
+                         "Run --stats-only once they have all finished.")
     ap.add_argument("--download-only", action="store_true",
                     help="only fill the cache (for extra windows run side by side); no records computed")
     args = ap.parse_args()
@@ -272,8 +282,10 @@ def main():
             if got is None:
                 continue
             times, vals = got
-            np.savez_compressed(f, hours=times.values.astype("datetime64[h]").astype("int64"),
-                                **{k: R.pack(v, k) for k, v in vals.items()})
+            tmp = f.with_name(f.stem + ".partial.npz")      # written whole, then renamed, so another
+            np.savez_compressed(tmp, hours=times.values.astype("datetime64[h]").astype("int64"),   # window
+                                **{k: R.pack(v, k) for k, v in vals.items()})                      # never reads
+            os.replace(tmp, f)                                                                     # half a file
             print(f"   {len(times)} times in {time.time() - t0:.0f} s; msl {np.nanmean(vals['msl']):.1f} hPa, "
                   f"pwat {np.nanmean(vals['pwat']):.1f} mm", flush=True)
 
@@ -281,8 +293,12 @@ def main():
         print(f"Cached {args.start}-{args.end if args.end < 9999 else 'latest'}. Compute the records with one "
               f"normal run (or --stats-only) once every window has finished.")
         return
-    files = sorted(f for f in cache.glob("rec_*.npz")
-                   if args.start <= int(f.stem.split("_")[1]) <= args.end)
+    if args.no_stats:
+        print("Years cached. When every window has finished, run: python build_records_era5.py "
+              f"{'--grid ' + args.grid + ' ' if args.grid != 'fine' else ''}--stats-only")
+        return
+    files = sorted(f for f in cache.glob("rec_*.npz") if ".partial" not in f.name
+                   and args.start <= int(f.stem.split("_")[1]) <= args.end)
     if not files:
         raise SystemExit("No cached years to build records from.")
     years = (int(files[0].stem.split("_")[1]), int(files[-1].stem.split("_")[1]))
