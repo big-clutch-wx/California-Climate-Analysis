@@ -21,6 +21,9 @@ RUN
   python build_records_era5.py                    # 1950 to now (resumable: years are cached)
   python build_records_era5.py --stats-only       # recompute the records from the cache
   python build_records_era5.py --grid wide        # the 1 degree North Pacific grid (own cache/folder)
+  python build_records_era5.py --start 1990 --end 2005 --download-only
+        # an extra window filling part of the cache in parallel; afterwards one normal run (or
+        # --stats-only) computes the records from every cached year
 
 It reads one year at a time and saves it in ./era5_records_cache/ (about 40 MB a year), so it can
 be stopped and restarted. ERA5 before 1950 has few upper-air observations, so --start defaults to
@@ -200,6 +203,8 @@ def main():
     ap.add_argument("--inspect", action="store_true")
     ap.add_argument("--test-year", type=int)
     ap.add_argument("--stats-only", action="store_true")
+    ap.add_argument("--download-only", action="store_true",
+                    help="only fill the cache (for extra windows run side by side); no records computed")
     args = ap.parse_args()
     global GRID
     GRID = R.GRIDS[args.grid]
@@ -272,6 +277,10 @@ def main():
             print(f"   {len(times)} times in {time.time() - t0:.0f} s; msl {np.nanmean(vals['msl']):.1f} hPa, "
                   f"pwat {np.nanmean(vals['pwat']):.1f} mm", flush=True)
 
+    if args.download_only:
+        print(f"Cached {args.start}-{args.end if args.end < 9999 else 'latest'}. Compute the records with one "
+              f"normal run (or --stats-only) once every window has finished.")
+        return
     files = sorted(f for f in cache.glob("rec_*.npz")
                    if args.start <= int(f.stem.split("_")[1]) <= args.end)
     if not files:
