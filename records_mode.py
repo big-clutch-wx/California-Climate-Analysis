@@ -58,8 +58,8 @@ def _npz(raw):
         return {k: f[k] for k in f.files}
 
 
-@st.cache_data(ttl=24 * 3600, show_spinner="Loading the ERA5 records...", max_entries=8)
-def load_records(var, grid="fine"):
+@st.cache_data(ttl=3 * 3600, show_spinner="Loading the ERA5 records...", max_entries=8)
+def load_records(var, grid="fine", refresh=0):
     return _npz(_get(f"era5/{R.GRIDS[grid]['subdir']}{var}.npz"))
 
 
@@ -160,7 +160,7 @@ def render(refresh_button, presets, phone=False):
                                 "unusual values that are not records.")
 
     try:
-        rec = load_records(var, grid)
+        rec = load_records(var, grid, refresh)
     except Exception as exc:  # noqa: BLE001
         sub = R.GRIDS[grid]["subdir"]
         st.info(f"The ERA5 records for this variable and map area are not in the bucket yet ({type(exc).__name__}). "
@@ -221,8 +221,10 @@ def render(refresh_button, presets, phone=False):
            for k, v in rec.items()}
     pre = PERIODS[period]
     if pre + "max" not in rec:
-        st.info("These ERA5 records files have daily records only. Run build_records_era5.py --stats-only again "
-                "(no new download) and upload the files to get monthly and yearly records.")
+        st.info(f"The ERA5 records file for {R.VARS[var]['name'].lower()} has daily records only (built "
+                f"{int(rec['first_year'])}-{int(rec['last_year'])}). If you have just uploaded new files, press "
+                f"Update to reload them. Otherwise run build_records_era5.py --stats-only again with the latest "
+                f"version of the script (no new download) and upload the files.")
         return
     # the record that applies at each valid time: [step, lat, lon] for each of max, min, p01, p99, *_time
     idx = {"": R.day_slot(valid), "m_": valid.month.to_numpy() - 1, "y_": np.zeros(len(valid), int)}[pre]
