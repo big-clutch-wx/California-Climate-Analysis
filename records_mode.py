@@ -155,8 +155,17 @@ def render(refresh_button, presets, phone=False):
         fc = load_forecast(metas[m]["dir"], var, grid)
         if rec["lat"].shape != fc["lat"].shape or rec["lon"].shape != fc["lon"].shape or not (
                 np.allclose(rec["lat"], fc["lat"]) and np.allclose(rec["lon"], fc["lon"])):
-            st.info("The ERA5 records and the forecast are on different grids. The records in the bucket are "
-                    "probably from before the West Coast grid change; rebuild them with build_records_era5.py.")
+            want = (len(R.GRIDS[grid]["lat"]), len(R.GRIDS[grid]["lon"]))
+            have_r, have_f = (len(rec["lat"]), len(rec["lon"])), (len(fc["lat"]), len(fc["lon"]))
+            old_side = [n for n, h in (("the ERA5 records", have_r), (f"the {MODELS[m]} forecast", have_f)) if h != want]
+            fix = []
+            if have_f != want:
+                fix.append("redeploy the job from the latest wn2_job.zip (it writes the new grids from its next run)")
+            if have_r != want:
+                fix.append("rebuild the records with the latest build_records_era5.py and upload them again")
+            st.info(f"The records are {have_r[0]}x{have_r[1]} points and the {MODELS[m]} forecast is "
+                    f"{have_f[0]}x{have_f[1]}; this map area needs {want[0]}x{want[1]}. "
+                    f"Out of date: {' and '.join(old_side) or 'neither (unexpected)'}. To fix: {'; '.join(fix) or '-'}.")
             return
         cubes[m] = fc
     fc0 = cubes[members_of[0]]
