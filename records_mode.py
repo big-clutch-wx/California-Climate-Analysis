@@ -72,7 +72,9 @@ def latest_meta(model, refresh=0):
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner="Loading the forecast...", max_entries=16)
-def load_forecast(run_dir, var, grid="fine"):
+def load_forecast(run_dir, var, grid="fine", stamp=""):
+    """stamp: the run's generated_utc, so a run the job writes again in the same folder (for example
+    on a new grid) is read again instead of served from the cache."""
     path = run_dir[len("records/"):] if run_dir.startswith("records/") else run_dir
     return _npz(_get(f"{path}/{R.GRIDS[grid]['subdir']}{var}.npz"))
 
@@ -171,7 +173,7 @@ def render(refresh_button, presets, phone=False):
     # ---- forecasts: one model, or the blend aligned on shared valid times ----------
     cubes, partial = {}, []
     for m in members_of:
-        raw = load_forecast(metas[m]["dir"], var, grid)
+        raw = load_forecast(metas[m]["dir"], var, grid, metas[m].get("generated_utc", ""))
         fc = _on_records_grid(raw, rec)                   # an older, smaller forecast grid is padded out
         if fc is not None and fc.get("partial"):
             partial.append(MODELS[m])
