@@ -77,6 +77,25 @@ def load_forecast(run_dir, var, grid="fine"):
     return _npz(_get(f"{path}/{R.GRIDS[grid]['subdir']}{var}.npz"))
 
 
+def _on_records_grid(fc, rec):
+    """Return fc on the records' grid. Same grid: fc itself. A smaller grid whose points are all on the
+    records' grid (an older forecast run): data padded with missing values and partial=True.
+    Otherwise None (the caller explains the mismatch)."""
+    if fc["lat"].shape == rec["lat"].shape and fc["lon"].shape == rec["lon"].shape and \
+            np.allclose(fc["lat"], rec["lat"]) and np.allclose(fc["lon"], rec["lon"]):
+        return fc
+    rl, rn = np.round(rec["lat"].astype(float), 2), np.round(rec["lon"].astype(float), 2)
+    fl, fn = np.round(fc["lat"].astype(float), 2), np.round(fc["lon"].astype(float), 2)
+    if not (np.isin(fl, rl).all() and np.isin(fn, rn).all()):
+        return None
+    iy, ix = np.searchsorted(rl, fl), np.searchsorted(rn, fn)
+    data = np.full(fc["data"].shape[:2] + (len(rl), len(rn)), R.MISSING, dtype=fc["data"].dtype)
+    data[:, :, iy[:, None], ix[None, :]] = fc["data"]
+    out = dict(fc)
+    out.update(data=data, lat=rec["lat"], lon=rec["lon"], partial=True)
+    return out
+
+
 def _fmt(var, v):
     return "" if v is None or not np.isfinite(v) else format(DISPLAY[var][1](v), FMT[var])
 
@@ -150,17 +169,20 @@ def render(refresh_button, presets, phone=False):
         return
 
     # ---- forecasts: one model, or the blend aligned on shared valid times ----------
-    cubes = {}
+    cubes, partial = {}, []
     for m in members_of:
-        fc = load_forecast(metas[m]["dir"], var, grid)
-        if rec["lat"].shape != fc["lat"].shape or rec["lon"].shape != fc["lon"].shape or not (
-                np.allclose(rec["lat"], fc["lat"]) and np.allclose(rec["lon"], fc["lon"])):
+        raw = load_forecast(metas[m]["dir"], var, grid)
+        fc = _on_records_grid(raw, rec)                   # an older, smaller forecast grid is padded out
+        if fc is not None and fc.get("partial"):
+            partial.append(MODELS[m])
+        if fc is None:
             want = (len(R.GRIDS[grid]["lat"]), len(R.GRIDS[grid]["lon"]))
-            have_r, have_f = (len(rec["lat"]), len(rec["lon"])), (len(fc["lat"]), len(fc["lon"]))
+            have_r, have_f = (len(rec["lat"]), len(rec["lon"])), (len(raw["lat"]), len(raw["lon"]))
             old_side = [n for n, h in (("the ERA5 records", have_r), (f"the {MODELS[m]} forecast", have_f)) if h != want]
             fix = []
             if have_f != want:
-                fix.append("redeploy the job from the latest wn2_job.zip (it writes the new grids from its next run)")
+                fix.append(f"wait for {MODELS[m]}'s next run: the updated job writes the new grid from each model's "
+                           f"next run, but does not redo a run it had already published before the update")
             if have_r != want:
                 fix.append("rebuild the records with the latest build_records_era5.py and upload them again")
             st.info(f"The records are {have_r[0]}x{have_r[1]} points and the {MODELS[m]} forecast is "
@@ -168,6 +190,10 @@ def render(refresh_button, presets, phone=False):
                     f"Out of date: {' and '.join(old_side) or 'neither (unexpected)'}. To fix: {'; '.join(fix) or '-'}.")
             return
         cubes[m] = fc
+    if partial:
+        st.caption(f"{' and '.join(partial)} still {'has' if len(partial) == 1 else 'have'} its latest run on the "
+                   f"older, smaller 0.25° grid (30-44N, 128-112W), so the map is blank outside it. The job writes "
+                   f"the full grid from each model's next run.")
     fc0 = cubes[members_of[0]]
     flat, flon = fc0["lat"].astype(float), fc0["lon"].astype(float)
     iy = np.nonzero((flat >= la0 - 1e-6) & (flat <= la1 + 1e-6))[0]
@@ -221,7 +247,7 @@ def render(refresh_button, presets, phone=False):
 
     # ---- overview by valid time ---------------------------------------------------
     any_pts = (share > 0).reshape(len(valid), -1).sum(axis=1)
-    peak = share.reshape(len(valid), -1).max(axis=1)
+    peak = np.nan_to_num(np.nanmax(share.reshape(len(valid), -1), axis=1))
     lbl = [f"{t:%a %d %Hz}" for t in valid]
     fig = go.Figure(go.Bar(x=lbl, y=peak, marker_color="#dd6b20" if hi else "#3182ce",
                            customdata=any_pts, hovertemplate="%{x}<br>highest share %{y:.0f}% of members"
