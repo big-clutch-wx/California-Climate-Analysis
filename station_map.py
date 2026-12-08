@@ -193,3 +193,66 @@ def outline_trace(box=(-129.0, -111.0, 29.0, 45.0)):
     xy = _LINES[box]
     return go.Scatter(x=xy[0], y=xy[1], mode="lines", hoverinfo="skip",
                       line=dict(color="#4a5568", width=1), showlegend=False, connectgaps=False)
+
+
+def station_pct_for_days(day_weights, years, data_dir=".", min_cover=0.5, min_clim_days=280):
+    """% of normal at every station over a weighted set of days (for example the outcome windows
+    after days that match some conditions; a day in two windows counts twice).
+
+    day_weights: pandas Series of weights indexed by date. Normal for a station = sum over days of
+    weight x that station's average daily precipitation in that calendar month over `years`. A station
+    counts when it reported on days carrying at least `min_cover` of the total weight.
+    Returns DataFrame station_id, value (% of normal), cover (share of the weight it reported on)."""
+    import duckdb
+    w = pd.DataFrame({"d": pd.DatetimeIndex(day_weights.index).normalize(),
+                      "w": np.asarray(day_weights, dtype=float)}).groupby("d", as_index=False)["w"].sum()
+    if w.empty:
+        return pd.DataFrame(columns=["station_id", "value", "cover"])
+    months = sorted(set(w["d"].dt.month))
+    glob = str(Path(data_dir) / "daily_*.parquet")
+    sql = f"""
+        WITH r AS (
+            SELECT station_id, CAST(SUBSTR(CAST(date AS VARCHAR), 1, 10) AS DATE) AS d, {PRECIP_SQL} AS p
+            FROM read_parquet('{glob}', union_by_name=true)
+            WHERE CAST(SUBSTR(CAST(date AS VARCHAR), 1, 4) AS INTEGER) BETWEEN {int(years[0])} AND {int(years[1]) + 1}
+              AND CAST(SUBSTR(CAST(date AS VARCHAR), 6, 2) AS INTEGER) IN ({', '.join(map(str, months))})
+        )
+        SELECT r.station_id, month(r.d) AS m, SUM(r.p * wt.w) AS swp, SUM(wt.w) AS sw,
+               AVG(r.p) AS clim, COUNT(r.p) AS n
+        FROM r LEFT JOIN wt ON r.d = wt.d
+        WHERE r.p IS NOT NULL AND r.p >= 0 AND r.p < 25
+        GROUP BY 1, 2
+    """
+    con = duckdb.connect()
+    try:
+        con.register("wt", w)
+        g = con.execute(sql).df()
+    finally:
+        con.close()
+    g = g[g["n"] >= min_clim_days]
+    g["sw"] = g["sw"].fillna(0.0)
+    g["swp"] = g["swp"].fillna(0.0)
+    g["normal"] = g["sw"] * g["clim"]
+    s = g.groupby("station_id")[["swp", "sw", "normal"]].sum()
+    s["cover"] = s["sw"] / float(w["w"].sum())
+    s = s[(s["cover"] >= min_cover) & (s["normal"] > 0.02)]
+    return pd.DataFrame({"station_id": s.index, "value": 100 * s["swp"] / s["normal"],
+                         "cover": s["cover"]}).reset_index(drop=True)
+
+
+def station_meta(data_dir="."):
+    """{station_id: {lat, lon, name, ...}} from stations_meta.jsonl."""
+    import json
+    out = {}
+    with open(Path(data_dir) / "stations_meta.jsonl") as f:
+        for line in f:
+            if line.strip():
+                d = json.loads(line)
+                out[d["id"]] = d
+    return out
+
+
+def with_locations(df, meta):
+    """Add lat, lon, name to a frame with station_id (rows without a location are dropped)."""
+    m = pd.DataFrame.from_dict(meta, orient="index")[["lat", "lon", "name"]]
+    return df.join(m, on="station_id", how="inner")

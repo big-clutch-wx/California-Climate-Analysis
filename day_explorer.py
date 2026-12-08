@@ -14,6 +14,7 @@ import oscillation_mode
 import oscillations as osc
 import scenario_mode
 import scenarios
+import filled_map
 import station_map
 import table_image
 
@@ -213,9 +214,15 @@ def render(station_scope, refresh_button, meta, data_dir, phone=False):
               help="Average of the stations in the sidebar region(s) that reported every day.")
     k3.metric("Wettest station", f"{df['value'].max():.2f} in", df.loc[df['value'].idxmax(), "name"],
               delta_color="off")
-    st.plotly_chart(station_map.fig_station_map(
-        df, f"Precipitation, {day:%b %d, %Y}" + ("" if nwin == 1 else f" to {end:%b %d}") + " (in)",
-        phone=phone), use_container_width=True, config=oscillation_mode._PLOT_CONFIG)
+    style = st.radio("Map style", ["Filled", "Station dots"], horizontal=True, key="dx_map_style")
+    span = f"{day:%b %d, %Y}" if nwin == 1 else f"{day:%b %d}-{end:%b %d, %Y}"
+    if style == "Filled":
+        filled_map.show(st, df["lat"], df["lon"], df["value"], f"Precipitation, {span}",
+                        f"{nwin}-day total from {len(df):,} stations reporting every day · inches",
+                        kind="inches", phone=phone, key="dx_filled_png", file_name=f"precip_{day:%Y%m%d}_{nwin}d.png")
+    else:
+        st.plotly_chart(station_map.fig_station_map(df, f"Precipitation, {span} (in)", phone=phone),
+                        use_container_width=True, config=oscillation_mode._PLOT_CONFIG)
     with st.expander("Wettest stations"):
         top = df.sort_values("value", ascending=False).head(25)[["name", "value", "lat", "lon"]]
         table_image.show_table(st, top.round({"value": 2, "lat": 3, "lon": 3}).rename(

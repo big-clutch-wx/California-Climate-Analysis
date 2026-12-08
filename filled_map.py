@@ -1,0 +1,208 @@
+"""
+filled_map.py - a filled map of California from station values: % of normal or inches.
+
+Station values are spread onto a 0.02 degree grid by inverse-distance weighting of the 8 nearest
+stations (on the log of the ratio for % of normal, so 50% and 200% pull equally; on the square root
+for inches), lightly smoothed, and drawn only over California's land (assets/ca_mask.npz, from
+build_ca_mask.py). Stepped colours, coast/state lines and labelled cities, as a PNG.
+"""
+
+import io
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+
+PCT_LEVELS = [10, 25, 50, 75, 100, 150, 200, 300, 400, 500, 600]
+PCT_COLORS = ["#8a4b0c", "#b97a2a", "#dcc07e", "#f3e7c6", "#b6e0a6", "#4caf5b", "#2d8fc1",
+              "#2b4fa6", "#6a50b0", "#4a1f8c"]
+PCT_UNDER, PCT_OVER = "#6b3606", "#2e0f63"
+
+IN_LEVELS = [0.01, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 10]
+IN_COLORS = ["#d9f0d3", "#a6dba0", "#5aae61", "#1b7837", "#9ecae1", "#4292c6", "#2166ac",
+             "#08306b", "#807dba", "#6a51a3", "#c51b7d", "#8e0152"]
+IN_OVER = "#49006a"
+
+CITIES = {
+    "Eureka": (40.80, -124.16), "Redding": (40.59, -122.39), "Chico": (39.73, -121.84),
+    "South Lake Tahoe": (38.93, -119.98), "Sacramento": (38.58, -121.49),
+    "San Francisco": (37.77, -122.42), "Monterey": (36.60, -121.89), "Fresno": (36.74, -119.79),
+    "Bishop": (37.36, -118.40), "Bakersfield": (35.37, -119.02), "San Luis Obispo": (35.28, -120.66),
+    "Santa Barbara": (34.42, -119.70), "Los Angeles": (34.05, -118.24), "Barstow": (34.90, -117.02),
+    "San Diego": (32.72, -117.16), "Crescent City": (41.76, -124.20), "Palm Springs": (33.83, -116.55),
+}
+PHONE_CITIES = ("Eureka", "Redding", "Sacramento", "San Francisco", "Fresno", "Bishop", "Bakersfield",
+                "Los Angeles", "Barstow", "San Diego")
+
+
+@lru_cache(maxsize=1)
+def _mask():
+    with np.load(HERE / "assets" / "ca_mask.npz") as z:
+        shape = tuple(int(x) for x in z["shape"])
+        n = shape[0] * shape[1]
+        land = np.unpackbits(z["land"])[:n].reshape(shape).astype(bool)
+        ca = np.unpackbits(z["ca"])[:n].reshape(shape).astype(bool)
+        return z["lat"].astype(float), z["lon"].astype(float), land, ca
+
+
+def _blur(a, passes=2):
+    """3x3 box blur that ignores NaN (keeps the field inside the mask smooth at the edges)."""
+    for _ in range(passes):
+        v = np.nan_to_num(a)
+        w = np.isfinite(a).astype(float)
+        sv = np.zeros_like(v)
+        sw = np.zeros_like(w)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                sv += np.roll(np.roll(v, dy, 0), dx, 1)
+                sw += np.roll(np.roll(w, dy, 0), dx, 1)
+        a = np.where(np.isfinite(a), sv / np.maximum(sw, 1e-9), np.nan)
+    return a
+
+
+def interpolate(slat, slon, values, kind="pct", k=8, power=2.0):
+    """Station values -> grid over California (NaN elsewhere). Returns (lat, lon, grid)."""
+    lat, lon, land, ca = _mask()
+    slat, slon, values = (np.asarray(x, dtype=float) for x in (slat, slon, values))
+    ok = np.isfinite(slat) & np.isfinite(slon) & np.isfinite(values)
+    slat, slon, values = slat[ok], slon[ok], values[ok]
+    if len(values) < 3:
+        return lat, lon, np.full(ca.shape, np.nan)
+    if kind == "pct":
+        tv = np.log(np.clip(values, 5.0, 2000.0) / 100.0)
+    else:
+        tv = np.sqrt(np.clip(values, 0.0, None))
+    iy, ix = np.nonzero(ca)
+    glat, glon = lat[iy], lon[ix]
+    coslat = np.cos(np.radians(37.0))
+    sx, sy = slon * coslat, slat
+    kk = min(k, len(values))
+    out = np.empty(len(iy))
+    for a in range(0, len(iy), 8000):                   # chunks keep the distance matrix small
+        gx, gy = glon[a:a + 8000, None] * coslat, glat[a:a + 8000, None]
+        d2 = (gx - sx[None]) ** 2 + (gy - sy[None]) ** 2
+        near = np.argpartition(d2, kk - 1, axis=1)[:, :kk]
+        dn = np.take_along_axis(d2, near, 1)
+        w = 1.0 / np.maximum(dn, 1e-6) ** (power / 2)
+        out[a:a + 8000] = (w * tv[near]).sum(1) / w.sum(1)
+    grid = np.full(ca.shape, np.nan)
+    grid[iy, ix] = out
+    grid = _blur(grid)
+    grid = 100.0 * np.exp(grid) if kind == "pct" else grid ** 2
+    return lat, lon, np.where(ca, grid, np.nan)
+
+
+def value_at(lat, lon, grid, la, lo):
+    i, j = int(np.argmin(np.abs(lat - la))), int(np.argmin(np.abs(lon - lo)))
+    if np.isfinite(grid[i, j]):
+        return float(grid[i, j])
+    win = grid[max(0, i - 6):i + 7, max(0, j - 6):j + 7]      # a coastal city just off the mask
+    return float(np.nanmean(win)) if np.isfinite(win).any() else np.nan
+
+
+def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, footer="", show_stations=False):
+    """PNG bytes of the filled map."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.colors as mcolors
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import FancyBboxPatch  # noqa: F401  (bbox styles come from matplotlib)
+
+    import scenario_map as SM
+
+    lat, lon, grid = interpolate(slat, slon, values, kind)
+    _, _, land, ca = _mask()
+    if kind == "pct":
+        levels, colors = PCT_LEVELS, PCT_COLORS
+        cmap = mcolors.ListedColormap(colors)
+        cmap.set_under(PCT_UNDER)
+        cmap.set_over(PCT_OVER)
+        extend, label, fmt = "both", "% of normal", lambda v: f"{v:.0f}%"
+        tick_fmt = fmt
+    else:
+        levels, colors = IN_LEVELS, IN_COLORS
+        cmap = mcolors.ListedColormap(colors)
+        cmap.set_over(IN_OVER)
+        extend, label = "max", "inches"
+        fmt = lambda v: f"{v:.2f}\""
+        tick_fmt = lambda v: f"{v:.2f}\"" if v < 1 else f"{v:g}\""
+    norm = mcolors.BoundaryNorm(levels, cmap.N, extend="neither")
+
+    X, Y = SM.merc_x(lon), SM.merc_y(lat)
+    w_in = 7.6 if phone else 8.6
+    aspect = (Y[-1] - Y[0]) / (X[-1] - X[0])
+    fig = plt.figure(figsize=(w_in, w_in * aspect * 0.86 + 0.95), dpi=SM.DPI)
+    ax = fig.add_axes([0.13, 0.02, 0.86, 0.86])
+    ax.set_xlim(X[0], X[-1])
+    ax.set_ylim(Y[0], Y[-1])
+    ax.set_facecolor("#e6eef6")                         # ocean
+    ax.pcolormesh(X, Y, np.where(land, np.where(ca, 1.0, 0.0), np.nan),
+                  cmap=mcolors.ListedColormap(["#d8d4cc", "#ffffff"]), vmin=0, vmax=1,
+                  shading="nearest", zorder=1)              # other land grey, California white below the colours
+    g = grid
+    if kind != "pct":
+        g = np.where(grid < levels[0], np.nan, grid)
+    ax.contourf(X, Y, g, levels=[-1e9] + levels + [1e9] if kind == "pct" else levels + [1e9],
+                colors=([PCT_UNDER] + colors + [PCT_OVER]) if kind == "pct" else colors + [IN_OVER],
+                zorder=2, antialiased=True)
+    lines = SM._lines() if hasattr(SM, "_lines") else None
+    if lines is None:
+        with np.load(HERE / "assets" / "map_lines.npz") as z:
+            lines = {k: z[k] for k in z.files}
+    for key, lw, col in (("states", 0.7, "#3c3c3c"), ("countries", 1.0, "#222222"), ("coast", 0.9, "#222222")):
+        if key in lines:
+            p = lines[key]
+            ax.plot(SM.merc_x(p[:, 0]), SM.merc_y(p[:, 1]), color=col, lw=lw, zorder=4)
+    if show_stations:
+        ax.plot(SM.merc_x(np.asarray(slon)), SM.merc_y(np.asarray(slat)), ls="none", marker="o", ms=1.2,
+                mfc="#333333", mec="none", alpha=0.45, zorder=5)
+    for name, (la, lo) in CITIES.items():
+        if phone and name not in PHONE_CITIES:
+            continue
+        v = value_at(lat, lon, grid, la, lo)
+        x, y = SM.merc_x(lo), SM.merc_y(la)
+        ax.plot(x, y, "o", ms=3.2, color="#111111", zorder=6)
+        ax.annotate(f"{name}\n{fmt(v) if np.isfinite(v) else '-'}", (x, y), xytext=(0, 7), textcoords="offset points",
+                    ha="center", va="bottom", fontsize=7.6 if phone else 8.2, fontweight="bold", zorder=7,
+                    linespacing=1.05, color="#111111",
+                    bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#cbd5e0", lw=0.5, alpha=0.88))
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+
+    # colour bar on the left, one equal block per step
+    cax = fig.add_axes([0.035, 0.08, 0.028, 0.72])
+    sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
+    cb = fig.colorbar(sm, cax=cax, extend=extend, spacing="uniform", ticks=levels)
+    cb.ax.set_yticklabels([tick_fmt(v) for v in levels], fontsize=8, fontweight="bold")
+    cb.outline.set_linewidth(0.5)
+    cax.set_title(label, fontsize=8.5, fontweight="bold", loc="left", pad=8)
+
+    fig.text(0.02, 0.975, title, fontsize=15 if not phone else 13, fontweight="bold", va="top", ha="left")
+    if subtitle:
+        fig.text(0.02, 0.928, subtitle, fontsize=9, color="#4a5568", va="top", ha="left")
+    fig.text(0.99, 0.006, footer or "Interpolated from ACIS station reports · caclimateanalysis.streamlit.app",
+             fontsize=6.8, color="#718096", ha="right", va="bottom")
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=SM.DPI, facecolor="white")
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def show(st, slat, slon, values, title, subtitle="", kind="pct", phone=False, key="filled", file_name="map.png",
+         footer="", show_stations=False):
+    """Render (cached) and put the map and a download button on the page."""
+    import table_image
+
+    @st.cache_data(show_spinner="Drawing the map...", max_entries=16)
+    def _png(slat, slon, values, title, subtitle, kind, phone, footer, show_stations):
+        return render(slat, slon, values, title, subtitle, kind, phone, footer, show_stations)
+
+    png = _png(np.asarray(slat, float), np.asarray(slon, float), np.asarray(values, float), title, subtitle,
+               kind, phone, footer, show_stations)
+    st.image(png, use_container_width=True)
+    table_image.download_button(st, "Save map (PNG)", data=png, file_name=file_name, mime="image/png", key=key)

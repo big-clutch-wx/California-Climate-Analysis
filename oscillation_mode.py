@@ -328,6 +328,7 @@ def render(station_scope, refresh_button, phone=False):
         pass
     if conds:
         _pattern_maps(out, steps[-1]["mask"], steps[-1]["episodes"], lag, window, phone, scope)
+        _ca_precip_map(out, steps[-1]["mask"], steps[-1]["episodes"], conds, lag, window, months, years, phone)
     if conds:
         with st.expander(f"Matching episodes ({steps[-1]['episodes']})"):
             ep = osc.matched_episodes(out, steps[-1]["mask"])
@@ -549,6 +550,51 @@ def _z500_prep():
     import analogs
     arch, _ = analogs.load_archive()
     return analogs.prepare(arch, stride=1, detrend=True)
+
+
+@st.cache_data(show_spinner="Working out % of normal at every station (a few seconds)...", max_entries=12)
+def _station_pct(day_weights, years):
+    import station_map
+    return station_map.station_pct_for_days(day_weights, years)
+
+
+def _ca_precip_map(out, mask, n_episodes, conds, lag, window, months, years, phone):
+    """% of normal at each station over the outcome windows after the matching days, as a filled map."""
+    import filled_map
+    import station_map
+
+    st.markdown("**Precipitation across California after those days**")
+    days = pd.DatetimeIndex(out.days[np.asarray(mask, dtype=bool)])
+    if n_episodes < 3 or len(days) < 5:
+        st.caption("Too few matching days for a map.")
+        return
+    if not st.toggle("Show the California map", value=True, key="osc_ca_map",
+                     help="Works out % of normal at every station from the daily data, which takes a few "
+                          "seconds each time the conditions change."):
+        return
+    shifted = days.repeat(window) + pd.to_timedelta(np.tile(np.arange(lag, lag + window), len(days)), unit="D")
+    weights = pd.Series(1.0, index=shifted).groupby(level=0).sum()
+    res = _station_pct(weights, tuple(years))
+    if res.empty:
+        st.caption("No station has enough reports on those days.")
+        return
+    df = station_map.with_locations(res, _station_meta())
+    what = " + ".join(f"{osc.REGISTRY[c['key']].name} {'/'.join(c['cats'])}" for c in conds)
+    when = f"{window}-day totals starting {lag} day{'s' if lag != 1 else ''} after each day"
+    mon = ", ".join(months) if months and len(months) < 12 else "all months"
+    filled_map.show(st, df["lat"], df["lon"], df["value"], "Precipitation after matching days vs normal",
+                    f"{what} · {when} · {mon}, {years[0]}-{years[1]} · {len(days):,} days, {n_episodes} episodes",
+                    kind="pct", phone=phone, key="osc_filled_png", file_name="oscillation_precip_map.png")
+    st.caption(f"{len(df):,} stations that reported on at least half of those days. Normal is each station's "
+               f"average daily precipitation for the calendar month over {years[0]}-{years[1]}, so a station's % "
+               f"can differ slightly from the regional figure above, which uses a smooth seasonal curve. With few "
+               f"episodes the map is mostly noise.")
+
+
+@st.cache_resource(show_spinner=False)
+def _station_meta():
+    import station_map
+    return station_map.station_meta()
 
 
 def _pattern_maps(out, mask, n_episodes, lag, window, phone, scope):

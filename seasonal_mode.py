@@ -13,6 +13,7 @@ import streamlit as st
 import oscillation_mode
 import oscillations as osc
 import seasonal_analogs as sa
+import filled_map
 import station_map
 import table_image
 
@@ -200,13 +201,22 @@ def render(station_scope, refresh_button, meta, data_dir, phone=False):
             st.error(f"Could not build the station map: {exc}")
             sm = pd.DataFrame()
         if not sm.empty:
-            m = pd.DataFrame.from_dict(meta, orient="index")[["lat", "lon", "name"]]
-            df = sm.join(m, on="station_id", how="inner")
-            st.plotly_chart(station_map.fig_station_map(
-                df, f"{wname} precipitation in the analog seasons, % of 1991-2020 normal", kind="pct", phone=phone),
-                use_container_width=True, config=oscillation_mode._PLOT_CONFIG)
+            df = station_map.with_locations(sm, meta)
+            style = st.radio("Map style", ["Filled", "Station dots"], horizontal=True, key="sa_map_style")
+            yrs = ", ".join(str(int(y)) for y in sorted(an.index))
+            if style == "Filled":
+                filled_map.show(st, df["lat"], df["lon"], df["value"],
+                                f"{wname} precipitation in the analog seasons vs normal",
+                                f"Average of {len(an)} seasons ending {yrs} · % of the 1991-2020 average",
+                                kind="pct", phone=phone, key="sa_filled_png",
+                                file_name=f"seasonal_analogs_{wname.replace(' ', '_')}.png")
+            else:
+                st.plotly_chart(station_map.fig_station_map(
+                    df, f"{wname} precipitation in the analog seasons, % of 1991-2020 normal", kind="pct", phone=phone),
+                    use_container_width=True, config=oscillation_mode._PLOT_CONFIG)
             st.caption(f"{len(df):,} stations with a 1991-2020 normal from at least 15 complete seasons and at "
-                       f"least half of the analog seasons on record. Brown is drier than normal, green wetter.")
+                       f"least half of the analog seasons on record. The filled map spreads them over the state, so "
+                       f"areas far from any station (parts of the deserts and the northeast) are rough estimates.")
 
     # ---- how well this has worked -------------------------------------------------
     r, hit, n = sa.hindcast(drv_ok, total, k)
