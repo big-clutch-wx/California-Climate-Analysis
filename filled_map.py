@@ -25,6 +25,8 @@ IN_COLORS = ["#d9f0d3", "#a6dba0", "#5aae61", "#1b7837", "#9ecae1", "#4292c6", "
              "#08306b", "#807dba", "#6a51a3", "#c51b7d", "#8e0152"]
 IN_OVER = "#49006a"
 
+DESKTOP_WIDTH = 680                     # px on the page; the PNG download keeps full resolution
+
 CITIES = {
     "Eureka": (40.80, -124.16), "Redding": (40.59, -122.39), "Chico": (39.73, -121.84),
     "South Lake Tahoe": (38.93, -119.98), "Sacramento": (38.58, -121.49),
@@ -204,5 +206,8 @@ def show(st, slat, slon, values, title, subtitle="", kind="pct", phone=False, ke
 
     png = _png(np.asarray(slat, float), np.asarray(slon, float), np.asarray(values, float), title, subtitle,
                kind, phone, footer, show_stations)
-    st.image(png, use_container_width=True)
+    if phone:
+        st.image(png, use_container_width=True)
+    else:
+        st.image(png, width=DESKTOP_WIDTH)       # about as tall as wide, so full width would not fit
     table_image.download_button(st, "Save map (PNG)", data=png, file_name=file_name, mime="image/png", key=key)
