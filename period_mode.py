@@ -206,7 +206,7 @@ def render(station_scope, meta, data_dir, refresh_button, selected_regions, phon
         dm = d.dropna(subset=["pct"])
         filled_map.show(st, dm["lat"], dm["lon"], dm["pct"], f"Precipitation vs normal, {label}",
                         f"% of the 1991-2020 average over the days each station reported · {len(dm):,} stations, "
-                        f"at most {max_missing} missing days{rank_bit}", kind="pct", phone=phone, key="ps_png",
+                        f"at most {max_missing} missing days{rank_bit}", kind="pct", phone=phone, key="ps_png", days=ndays,
                         file_name=f"precip_pct_{start:%Y%m%d}_{end:%Y%m%d}.png")
     else:
         filled_map.show(st, d["lat"], d["lon"], d["total"], f"Precipitation, {label}",

@@ -7,6 +7,7 @@ for inches), lightly smoothed, and drawn only over California's land (assets/ca_
 build_ca_mask.py). Stepped colours, coast/state lines and labelled cities, as a PNG.
 """
 
+import functools
 import io
 from functools import lru_cache
 from pathlib import Path
@@ -16,6 +17,29 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 
 PCT_LEVELS = [10, 25, 50, 75, 100, 150, 200, 300, 400, 500, 600]
+# % of normal scales by period length (same 10 colours, 100% always the 5th edge): a day can be 500% of
+# normal, a whole water year rarely leaves 50-200%, so longer periods get finer steps near 100%.
+PCT_SCALES = [   # (up to this many days, edges)
+    (10, PCT_LEVELS),
+    (45, [10, 25, 50, 75, 100, 125, 150, 200, 250, 300, 400]),
+    (150, [25, 40, 55, 75, 100, 125, 150, 175, 200, 250, 300]),
+    (10 ** 6, [40, 55, 70, 85, 100, 115, 130, 150, 175, 200, 250]),
+]
+
+
+def pct_levels(values, days=None, q=95):
+    """The % of normal scale for a period of `days` days, widened (toward the short-period scales) when
+    more than the outer 5% of stations on either side fall off its ends. Without `days`, the finest
+    scale that holds the stations."""
+    v = np.asarray(values, float)
+    v = v[np.isfinite(v)]
+    if not len(v):
+        return PCT_LEVELS
+    lo, hi = np.percentile(v, 100 - q), np.percentile(v, q)
+    i = len(PCT_SCALES) - 1 if days is None else next(k for k, (d, _) in enumerate(PCT_SCALES) if days <= d)
+    while i > 0 and (PCT_SCALES[i][1][-1] < hi or PCT_SCALES[i][1][0] > lo):
+        i -= 1
+    return PCT_SCALES[i][1]
 PCT_COLORS = ["#8a4b0c", "#b97a2a", "#dcc07e", "#f3e7c6", "#b6e0a6", "#4caf5b", "#2d8fc1",
               "#2b4fa6", "#6a50b0", "#4a1f8c"]
 PCT_UNDER, PCT_OVER = "#6b3606", "#2e0f63"
@@ -54,7 +78,63 @@ CITIES = {
     "Bishop": (37.36, -118.40), "Bakersfield": (35.37, -119.02), "San Luis Obispo": (35.28, -120.66),
     "Santa Barbara": (34.42, -119.70), "Los Angeles": (34.05, -118.24), "Barstow": (34.90, -117.02),
     "San Diego": (32.72, -117.16), "Crescent City": (41.76, -124.20), "Palm Springs": (33.83, -116.55),
+    "Sonora": (37.98, -120.38), "Ukiah": (39.15, -123.21), "Susanville": (40.42, -120.65),
+    "Alturas": (41.49, -120.54), "Death Valley": (36.46, -116.87), "Needles": (34.85, -114.61),
 }
+# The station each label reads, in order of preference (the first one in the map's data wins); with
+# none of them in the data the label reads the filled map at the city instead.
+CITY_STATIONS = {
+    "Eureka": ["EUREKA WFO WOODLEY ISLAND", "EUREKA", "ARCATA EUREKA AP"],
+    "Redding": ["REDDING FIRE STN 4", "REDDING AP", "REDDING FIRE STN 2", "REDDING CDF"],
+    "Chico": ["CHICO UNIVERSITY FARM"],
+    "South Lake Tahoe": ["SOUTH LAKE TAHOE AP", "TAHOE VALLEY"],
+    "Sacramento": ["SACRAMENTO 5 ESE", "SACRAMENTO AP ASOS", "SACRAMENTO METROPOLITAN AP"],
+    "San Francisco": ["SAN FRANCISCO DOWNTOWN", "SAN FRANCISCO INTERNATIONAL AP"],
+    "Monterey": ["MONTEREY", "MONTEREY WFO", "MONTEREY PENINSUL AP"],
+    "Fresno": ["FRESNO YOSEMITE INT'L", "FRESNO"],
+    "Bishop": ["BISHOP AIRPORT", "BISHOP"],
+    "Bakersfield": ["BAKERSFIELD AP"],
+    "San Luis Obispo": ["SAN LUIS OBISPO POLY", "SAN LUIS OBISPO MCCHESNEY FIELD"],
+    "Santa Barbara": ["SANTA BARBARA", "SANTA BARBARA MUNI AP"],
+    "Los Angeles": ["LOS ANGELES DOWNTOWN", "LOS ANGELES INTL AP"],
+    "Barstow": ["BARSTOW-DAGGETT AIRPORT", "BARSTOW"],
+    "San Diego": ["SAN DIEGO INTERNATIONAL AP"],
+    "Crescent City": ["CRESCENT CITY 3 NNW", "CRESCENT CITY MCNAMARA AP"],
+    "Palm Springs": ["PALM SPRINGS", "PALM SPRINGS ASOS"],
+    "Sonora": ["SONORA", "SONORA 0.4 W"],
+    "Ukiah": ["UKIAH", "UKIAH MUNICIPAL AP"],
+    "Susanville": ["SUSANVILLE 2SW", "SUSANVILLE", "SUSANVILLE STATE RNG"],
+    "Alturas": ["ALTURAS", "ALTURAS MUNICIPAL AP"],
+    "Death Valley": ["DEATH VALLEY NATIONAL PARK", "DEATH VALLEY"],
+    "Needles": ["NEEDLES AIRPORT", "NEEDLES 2ND ORDER"],
+}
+
+
+@functools.lru_cache(maxsize=1)
+def _city_station_points():
+    """{city: [(lat, lon), ...]} for the CITY_STATIONS names, from stations_meta.jsonl (empty if missing)."""
+    import json
+    by_name = {}
+    try:
+        with open("stations_meta.jsonl") as f:
+            for line in f:
+                if line.strip():
+                    d = json.loads(line)
+                    if d.get("lat") is not None:
+                        by_name.setdefault(d["name"].upper(), []).append((float(d["lat"]), float(d["lon"])))
+    except OSError:
+        return {}
+    return {c: [p for n in names for p in by_name.get(n, [])] for c, names in CITY_STATIONS.items()}
+
+
+def city_value(city, slat, slon, values):
+    """(value, lat, lon) of the city's preferred station if it is among the map's stations, else None."""
+    pts = _city_station_points().get(city, [])
+    for la, lo in pts:
+        hit = np.nonzero((np.abs(slat - la) < 1e-4) & (np.abs(slon - lo) < 1e-4) & np.isfinite(values))[0]
+        if len(hit):
+            return float(values[hit[0]]), la, lo
+    return None
 PHONE_CITIES = ("Eureka", "Redding", "Sacramento", "San Francisco", "Fresno", "Bishop", "Bakersfield",
                 "Los Angeles", "Barstow", "San Diego")
 
@@ -158,7 +238,7 @@ def value_at(lat, lon, grid, la, lo):
 
 
 def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, footer="", show_stations=False,
-           highlight=()):
+           highlight=(), days=None):
     """PNG bytes of the filled map."""
     import matplotlib
 
@@ -172,7 +252,7 @@ def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, foot
     lat, lon, grid = interpolate(slat, slon, values, kind)
     _, _, land, ca = _mask()
     if kind == "pct":
-        levels, colors = PCT_LEVELS, PCT_COLORS
+        levels, colors = pct_levels(values, days), PCT_COLORS
         cmap = mcolors.ListedColormap(colors)
         cmap.set_under(PCT_UNDER)
         cmap.set_over(PCT_OVER)
@@ -231,7 +311,11 @@ def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, foot
     for name, (la, lo) in CITIES.items():
         if phone and name not in PHONE_CITIES:
             continue
-        v = value_at(lat, lon, grid, la, lo)
+        got = city_value(name, np.asarray(slat, float), np.asarray(slon, float), np.asarray(values, float))
+        if got is not None:
+            v, la, lo = got
+        else:
+            v = value_at(lat, lon, grid, la, lo)
         x, y = SM.merc_x(lo), SM.merc_y(la)
         ax.plot(x, y, "o", ms=3.2, color="#111111", zorder=6)
         ax.annotate(f"{name}\n{fmt(v) if np.isfinite(v) else '-'}", (x, y), xytext=(0, 7), textcoords="offset points",
@@ -263,8 +347,9 @@ def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, foot
 
 
 def show(st, slat, slon, values, title, subtitle="", kind="pct", phone=False, key="filled", file_name="map.png",
-         footer="", show_stations=False, highlight=None):
-    """highlight: region names drawn bold; by default the sidebar selection (session_state map_highlight)."""
+         footer="", show_stations=False, highlight=None, days=None):
+    """days: the period's length, which sets the % of normal scale.
+    highlight: region names drawn bold; by default the sidebar selection (session_state map_highlight)."""
     """Render (cached) and put the map and a download button on the page."""
     import table_image
 
@@ -273,11 +358,11 @@ def show(st, slat, slon, values, title, subtitle="", kind="pct", phone=False, ke
     highlight = tuple(highlight)
 
     @st.cache_data(show_spinner="Drawing the map...", max_entries=16)
-    def _png(slat, slon, values, title, subtitle, kind, phone, footer, show_stations, highlight):
-        return render(slat, slon, values, title, subtitle, kind, phone, footer, show_stations, highlight)
+    def _png(slat, slon, values, title, subtitle, kind, phone, footer, show_stations, highlight, days):
+        return render(slat, slon, values, title, subtitle, kind, phone, footer, show_stations, highlight, days)
 
     png = _png(np.asarray(slat, float), np.asarray(slon, float), np.asarray(values, float), title, subtitle,
-               kind, phone, footer, show_stations, highlight)
+               kind, phone, footer, show_stations, highlight, days)
     if phone:
         st.image(png, use_container_width=True)
     else:

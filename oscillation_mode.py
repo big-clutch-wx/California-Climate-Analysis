@@ -584,7 +584,7 @@ def _ca_precip_map(out, mask, n_episodes, conds, lag, window, months, years, pho
     mon = ", ".join(months) if months and len(months) < 12 else "all months"
     filled_map.show(st, df["lat"], df["lon"], df["value"], "Precipitation after matching days vs normal",
                     f"{what} · {when} · {mon}, {years[0]}-{years[1]} · {len(days):,} days, {n_episodes} episodes",
-                    kind="pct", phone=phone, key="osc_filled_png", file_name="oscillation_precip_map.png")
+                    kind="pct", phone=phone, key="osc_filled_png", days=window, file_name="oscillation_precip_map.png")
     st.caption(f"{len(df):,} stations that reported on at least half of those days. Normal is each station's "
                f"average daily precipitation for the calendar month over {years[0]}-{years[1]}, so a station's % "
                f"can differ slightly from the regional figure above, which uses a smooth seasonal curve. With few "

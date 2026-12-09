@@ -212,7 +212,7 @@ def render(station_scope, refresh_button, meta, data_dir, phone=False):
                 filled_map.show(st, df["lat"], df["lon"], df["value"],
                                 f"{wname} precipitation in the analog seasons vs normal",
                                 f"Average of {len(an)} seasons ending {yrs} · % of the 1991-2020 average",
-                                kind="pct", phone=phone, key="sa_filled_png",
+                                kind="pct", phone=phone, key="sa_filled_png", days=int(30.4 * len(months)),
                                 file_name=f"seasonal_analogs_{wname.replace(' ', '_')}.png")
             else:
                 st.plotly_chart(station_map.fig_station_map(
