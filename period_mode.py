@@ -13,11 +13,20 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+import importlib
+
 import filled_map
 import records_defs as R
 import records_mode
 import station_map
 import table_image
+
+# A running app can keep an older copy of a module it imported before an update (Streamlit reloads the
+# page's own file, not always its imports). Reload any that lack what this page needs.
+for _mod, _names in ((station_map, ("station_period", "station_monthly", "latest_reported_day", "with_locations")),
+                     (filled_map, ("show", "region_polygons"))):
+    if not all(hasattr(_mod, n) for n in _names):
+        importlib.reload(_mod)
 
 PERIOD_TYPES = ["Water year (Jul-Jun)", "Month", "Custom"]
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
