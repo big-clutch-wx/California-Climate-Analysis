@@ -14,9 +14,36 @@ from datetime import datetime
 import duckdb
 import pandas as pd
 
+_PIP_CACHE = {}
+
+
+def _compiled(polygon):
+    """Bounding box and a matplotlib Path for a polygon, built once per polygon object."""
+    key = id(polygon)
+    ent = _PIP_CACHE.get(key)
+    if ent is None or ent[0] is not polygon:
+        lats = [p[0] for p in polygon]
+        lons = [p[1] for p in polygon]
+        try:
+            from matplotlib.path import Path
+            path = Path(list(polygon) + [polygon[0]], closed=True)
+        except ImportError:                       # plain loop below if matplotlib is missing
+            path = None
+        if len(_PIP_CACHE) > 500:
+            _PIP_CACHE.clear()
+        ent = (polygon, (min(lats), max(lats), min(lons), max(lons)), path)
+        _PIP_CACHE[key] = ent
+    return ent
+
+
 def point_in_polygon(point, polygon):
-    """Determines whether a given point (lat, lon) is inside a polygon."""
+    """Determines whether a given point (lat, lon) is inside a polygon of (lat, lon) vertices."""
+    _, (la0, la1, lo0, lo1), path = _compiled(polygon)
     x, y = point
+    if not (la0 <= x <= la1 and lo0 <= y <= lo1):
+        return False
+    if path is not None:
+        return bool(path.contains_point((x, y)))
     n = len(polygon)
     inside = False
     p1x, p1y = polygon[0]
@@ -32,8 +59,32 @@ def point_in_polygon(point, polygon):
         p1x, p1y = p2x, p2y
     return inside
 
+
+_REGIONS = None
+
+
 def get_official_regions():
-    """Returns official California hydrological region polygons and long-term averages."""
+    """Official California hydrologic regions: DWR's boundaries (assets/hydrologic_regions.json, made by
+    build_regions.py; neighbours share edges exactly) with the long-term averages below. Falls back to
+    the hand-drawn outlines below if the asset is missing. Built once, so polygon objects stay the same."""
+    global _REGIONS
+    if _REGIONS is None:
+        regions = _region_table()
+        try:
+            import json
+            from pathlib import Path as _P
+            asset = json.loads((_P(__file__).resolve().parent / "assets" / "hydrologic_regions.json").read_text())
+            for name, ring in asset["regions"].items():
+                if name in regions:
+                    regions[name]["polygon"] = [tuple(p) for p in ring]
+        except (OSError, ValueError, KeyError):
+            pass
+        _REGIONS = regions
+    return _REGIONS
+
+
+def _region_table():
+    """Long-term averages and the original hand-drawn outlines (used only without the DWR asset)."""
     return {
         'North Coast': {
             'avg_precip': 53.21,
