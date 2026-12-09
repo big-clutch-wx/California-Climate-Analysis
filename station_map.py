@@ -312,17 +312,18 @@ def station_period(start, end, monthly, data_dir=".", normal=(1991, 2020), min_n
 def period_by_year(start, end, data_dir=".", first_year=None):
     """Every station's precipitation over the same calendar days as [start, end] in every year of the
     record: a row per station and window, with `year` = the year the window starts, total (in) and
-    reported (days with a report). Windows are [start, end] moved back whole years (Feb 29 becomes
+    reported (days with a report). Windows are [start, end] moved by whole years, earlier and later (Feb 29 becomes
     Feb 28). Meant for periods of at most a year, so the windows do not overlap."""
     start, end = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
-    files = _decade_files(pd.Timestamp(1800, 1, 1), end, data_dir)
+    files = _decade_files(pd.Timestamp(1800, 1, 1), pd.Timestamp(2200, 1, 1), data_dir)
     cols = ["station_id", "year", "total", "reported"]
     if not files:
         return pd.DataFrame(columns=cols)
     if first_year is None:
         first_year = min(int(Path(f).stem.split("_")[1]) for f in files)
     wins = []
-    for k in range(0, start.year - first_year + 1):
+    last_year = pd.Timestamp.now().year
+    for k in range(start.year - last_year, start.year - first_year + 1):   # later years too (k < 0)
         s = start - pd.DateOffset(years=k)
         e = end - pd.DateOffset(years=k)
         wins.append((int(s.year), f"{s:%Y-%m-%d}", f"{e:%Y-%m-%d}"))
@@ -334,7 +335,7 @@ def period_by_year(start, end, data_dir=".", first_year=None):
         r AS (
             SELECT station_id, SUBSTR(CAST(date AS VARCHAR), 1, 10) AS d, {PRECIP_SQL} AS p
             FROM read_parquet([{flist}], union_by_name=true)
-            WHERE SUBSTR(CAST(date AS VARCHAR), 1, 10) BETWEEN '{wins[-1][1]}' AND '{wins[0][2]}'
+            WHERE SUBSTR(CAST(date AS VARCHAR), 1, 10) BETWEEN '{min(w[1] for w in wins)}' AND '{max(w[2] for w in wins)}'
         )
         SELECT r.station_id, w.year, SUM(r.p) AS total, COUNT(r.p) AS reported
         FROM r JOIN w ON r.d >= w.s AND r.d <= w.e

@@ -342,7 +342,7 @@ def _shift(t, k):
 @st.cache_data(ttl=24 * 3600, show_spinner="Averaging the same days in every year (500 mb)...", max_entries=12)
 def _z500_years(start, end):
     """The period's 500 hPa anomaly in every year from the archive (same calendar days), plain (vs the
-    1991-2020 normal) and detrended, plus the target period's mean height. Target is the last row."""
+    1991-2020 normal) and detrended, plus the target period's mean height. The selected period is the row for its start year."""
     import analogs
     import scenarios
     prep = _z500()
@@ -350,9 +350,10 @@ def _z500_years(start, end):
     if not len(tgt):
         return None
     first = int(pd.Timestamp(prep.dates[0]).year) + 1
+    last = int(pd.Timestamp(prep.dates[-1]).year)
     years, plain, detr = [], [], []
     icpt, slope = prep.trend if prep.trend is not None else (0.0, 0.0)
-    for y in range(first, start.year + 1):
+    for y in range(first, last + 1):
         k = start.year - y
         idx = tgt if k == 0 else scenarios.archive_indices(prep, pd.date_range(_shift(start, k), _shift(end, k), freq="D"))
         if len(idx) < 0.9 * len(tgt):
@@ -370,7 +371,7 @@ def _z500_years(start, end):
 def _grid_years(var, grid, start, end):
     """The period's mean in every year from the monthly grids: each month weighted by its days in the
     period (a partial month counts with its whole-month average). Uses the months the target period
-    has data for, and only years with all of them. Target is the last row."""
+    has data for, and only years with all of them. The selected period is the row for its start year."""
     g = _monthly_grid(var, grid)
     months = g["months"].astype(int)
     have = {m: i for i, m in enumerate(months)}
@@ -380,9 +381,9 @@ def _grid_years(var, grid, start, end):
     if key.empty:
         return None
     w = key.to_numpy(float) / key.sum()
-    first = int(months.min() // 12)
+    first, last = int(months.min() // 12), int(months.max() // 12)
     years, rows = [], []
-    for y in range(first, start.year + 1):
+    for y in range(first, last + 1):
         ks = key.index.to_numpy() - 12 * (start.year - y)
         if all(m in have for m in ks):
             years.append(y)
@@ -402,15 +403,15 @@ def _detrend(years, V):
     return V - V.mean(axis=0) - t[:, None, None] * b
 
 
-def _shade(mode, years, X, from_normal):
-    """The target year's (last row) value of X in the chosen shading.
+def _shade(mode, years, X, from_normal, ti):
+    """Row ti's (the selected period's) value of X in the chosen shading, against every year.
     from_normal: X is a raw value (anomaly = minus the 1991-2020 mean) rather than already an anomaly."""
     base = (years >= BASE[0]) & (years <= BASE[1])
     if base.sum() < 20:
         base = np.ones(len(years), bool)
-    x = X[-1]
+    x = X[ti]
     if mode == "Percentile":
-        others = X[:-1]
+        others = np.delete(X, ti, axis=0)
         below = (others < x).sum(axis=0)
         eq = (others == x).sum(axis=0)
         n = len(X)
@@ -452,6 +453,7 @@ def _era5_maps(start, end, label, phone):
             return
         lat, lon, years, plain, detr, z, n = got
         X, from_normal = (detr, False) if detrend else (plain, True)
+        ti = int(np.nonzero(years == start.year)[0][0])
         mean = conv(z)
         src, note = f"ERA5 12 UTC, {n} days", ""
     else:
@@ -478,7 +480,8 @@ def _era5_maps(start, end, label, phone):
         ix = np.nonzero((glon >= lo0 - 1e-6) & (glon <= lo1 + 1e-6))[0]
         lat, lon = glat[iy], glon[ix]
         V = V[:, iy][:, :, ix]
-        mean = conv(V[-1])
+        ti = int(np.nonzero(years == start.year)[0][0])
+        mean = conv(V[ti])
         X, from_normal = (_detrend(years, V), False) if detrend else (V, True)
         whole = start.day == 1 and end == end + pd.offsets.MonthEnd(0)
         src = "ERA5 monthly averages"
@@ -486,7 +489,7 @@ def _era5_maps(start, end, label, phone):
     if len(years) < 30:
         st.info("Too few years with this period in the data to compare against.")
         return
-    field = _shade(mode, years, X, from_normal)
+    field = _shade(mode, years, X, from_normal, ti)
     vname = R.VARS[var]["name"] if var != "z500" else "500 mb height"
     vs = "the trend" if detrend else "1991-2020"
     if mode == "Anomaly":
