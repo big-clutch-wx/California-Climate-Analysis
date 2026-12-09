@@ -73,7 +73,7 @@ DESKTOP_WIDTH = 680                     # px on the page; the PNG download keeps
 
 CITIES = {
     "Eureka": (40.80, -124.16), "Redding": (40.59, -122.39), "Chico": (39.73, -121.84),
-    "South Lake Tahoe": (38.93, -119.98), "Sacramento": (38.58, -121.49),
+    "Tahoe City": (39.17, -120.14), "Sacramento": (38.58, -121.49),
     "San Francisco": (37.77, -122.42), "Monterey": (36.60, -121.89), "Fresno": (36.74, -119.79),
     "Bishop": (37.36, -118.40), "Bakersfield": (35.37, -119.02), "San Luis Obispo": (35.28, -120.66),
     "Santa Barbara": (34.42, -119.70), "Los Angeles": (34.05, -118.24), "Barstow": (34.90, -117.02),
@@ -87,7 +87,7 @@ CITY_STATIONS = {
     "Eureka": ["EUREKA WFO WOODLEY ISLAND", "EUREKA", "ARCATA EUREKA AP"],
     "Redding": ["REDDING FIRE STN 4", "REDDING AP", "REDDING FIRE STN 2", "REDDING CDF"],
     "Chico": ["CHICO UNIVERSITY FARM"],
-    "South Lake Tahoe": ["SOUTH LAKE TAHOE AP", "TAHOE VALLEY"],
+    "Tahoe City": ["TAHOE CITY", "TAHOE CITY CROSS"],
     "Sacramento": ["SACRAMENTO 5 ESE", "SACRAMENTO AP ASOS", "SACRAMENTO METROPOLITAN AP"],
     "San Francisco": ["SAN FRANCISCO DOWNTOWN", "SAN FRANCISCO INTERNATIONAL AP"],
     "Monterey": ["MONTEREY", "MONTEREY WFO", "MONTEREY PENINSUL AP"],
