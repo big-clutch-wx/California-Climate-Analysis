@@ -167,14 +167,20 @@ def render(station_scope, meta, data_dir, refresh_button, selected_regions, phon
         st.info(f"The ERA5 region averages are not in the bucket yet ({type(exc).__name__}). Build them with "
                 "python build_records_era5.py --region-series and upload records_era5/region_series.npz to "
                 "gs://cawn2/records/era5/.")
-        return
+        ser = None
+    if ser is not None:
+        _era5_section(ser, selected_regions, start, end)
+    _era5_maps(start, end, label, phone)
+
+
+def _era5_section(ser, selected_regions, start, end):
     names = [str(x) for x in ser["regions"]]
     choices = [x for x in selected_regions if x in names] or ["California"]
     reg = st.selectbox("Region", choices + [n for n in names if n not in choices], key="ps_era5_region")
     first, last_t = pd.to_datetime(ser["hours"][[0, -1]].astype("int64"), unit="h")
     e_end = min(end, last_t.normalize())
     if e_end < start:
-        st.info(f"ERA5 runs to {last_t:%b %d, %Y}, before this period starts.")
+        st.info(f"The ERA5 region averages run to {last_t:%b %d, %Y}, before this period starts.")
         return
     st.dataframe(_era5_table(ser, names.index(reg), start, e_end), use_container_width=True, hide_index=True)
     st.caption(f"Averages of every 00 and 12 UTC value over the {int(ser['points'][names.index(reg)])} ERA5 grid points "
@@ -222,3 +228,146 @@ def _era5_table(ser, ri, start, end):
                      "Difference": f"{diff:+{f}} {unit}" if np.isfinite(diff) else "-",
                      "Rank": f"{rank} of {len(vals)}" if rank else "-"})
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# ERA5 anomaly maps
+# ---------------------------------------------------------------------------
+
+# display units come from records_mode.DISPLAY; contour lines of the period mean in those units
+MAP_STYLE = {
+    "z500": dict(lines=None, fmt="%d", cmap="RdBu_r"),
+    "msl": dict(lines=np.arange(960, 1061, 4), fmt="%d", cmap="RdBu_r"),
+    "t850": dict(lines=np.arange(-40, 41, 4), fmt="%d", cmap="RdBu_r"),
+    "t2m": dict(lines=np.arange(-20, 121, 10), fmt="%d", cmap="RdBu_r"),
+    "ws250": dict(lines=np.arange(40, 201, 20), fmt="%d", cmap="PuOr_r"),
+    "ws10": dict(lines=np.arange(0, 41, 5), fmt="%d", cmap="PuOr_r"),
+    "pwat": dict(lines=np.arange(0.25, 2.51, 0.25), fmt="%.2f", cmap="BrBG"),
+}
+STEPS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 4, 5, 10, 20]
+
+
+def _levels(anom):
+    """Symmetric shading edges sized to the field: about 10-14 steps out to its 98th percentile."""
+    lim = float(np.nanpercentile(np.abs(anom), 98)) or 1.0
+    step = min(STEPS, key=lambda st_: abs(lim / st_ - 6))
+    k = max(4, int(np.ceil(lim / step)))
+    k += k % 2                                         # even, so the labelled ticks land on round numbers
+    return np.round(np.arange(-k * step, k * step + step / 2, step), 4)
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner="Loading the ERA5 monthly averages...", max_entries=8)
+def _monthly_grid(var, grid):
+    with np.load(io.BytesIO(records_mode._get(f"era5/{R.GRIDS[grid]['subdir']}monthly/{var}.npz"))) as z:
+        return {k: z[k] for k in z.files}
+
+
+@st.cache_resource(show_spinner="Loading the 500 hPa archive...")
+def _z500():
+    import oscillation_mode
+    return oscillation_mode._z500_prep()
+
+
+def _z500_period(start, end):
+    """Plain (not detrended) 500 hPa anomaly vs 1991-2020 and mean height over the days, from the archive."""
+    import analogs
+    import scenarios
+    prep = _z500()
+    days = pd.date_range(start, end, freq="D")
+    idx = scenarios.archive_indices(prep, days)
+    if not len(idx):
+        return None
+    a, z = scenarios.composite(prep, idx)
+    if prep.trend is not None:                         # put the trend back: anomaly against the normal
+        icpt, slope = prep.trend
+        tm = float(np.mean(analogs._year_frac(prep.dates[idx])))
+        a = a + (icpt + slope * tm).reshape(a.shape)
+    return prep.lat, prep.lon, a, z, len(idx), pd.Timestamp(prep.dates[idx[-1]])
+
+
+def _grid_period(var, grid, start, end):
+    """Period mean and anomaly vs 1991-2020 from the monthly grids, weighting each month by its days in
+    the period (exact for whole months; a partial month counts with its whole-month average)."""
+    g = _monthly_grid(var, grid)
+    months = g["months"].astype(int)
+    data = R.unpack(g["data"], var)
+    days = pd.date_range(start, end, freq="D")
+    key = pd.Series(1, index=days.year * 12 + days.month - 1).groupby(level=0).sum()
+    have = {m: i for i, m in enumerate(months)}
+    use = [(have[m], w) for m, w in key.items() if m in have]
+    if not use:
+        return None
+    w = np.array([u[1] for u in use], dtype=float)
+    mean = np.tensordot(w / w.sum(), data[[u[0] for u in use]], axes=1)
+    cal = months % 12
+    yrs = months // 12
+    base = (yrs >= 1991) & (yrs <= 2020)
+    norm_m = {c: np.nanmean(data[base & (cal == c)], axis=0) for c in set(cal[[u[0] for u in use]])}
+    normal = sum(wi * norm_m[cal[u[0]]] for wi, u in zip(w / w.sum(), use))
+    last = pd.Timestamp(year=int(months.max() // 12), month=int(months.max() % 12) + 1, day=1) + pd.offsets.MonthEnd(0)
+    return g["lat"].astype(float), g["lon"].astype(float), mean, normal, int(w.sum()), last
+
+
+def _era5_maps(start, end, label, phone):
+    st.markdown("**ERA5 anomaly maps**")
+    m1, m2 = st.columns([1, 1.4]) if not phone else (st.container(), st.container())
+    with m1:
+        var = st.selectbox("Show", list(R.VARS), format_func=lambda v: R.VARS[v]["name"], key="ps_map_var")
+    unit, conv = records_mode.DISPLAY[var]
+    style = MAP_STYLE[var]
+    if var == "z500":
+        with m2:
+            st.caption("500 mb maps use the app's ERA5 archive (2.5°, 12 UTC daily, 1940 on) over the North "
+                       "Pacific, like the other modes.")
+        got = _z500_period(start, end)
+        if got is None:
+            st.info("The 500 hPa archive has no days in this period.")
+            return
+        lat, lon, a, z, n, last = got
+        anom, mean, src = conv(a), conv(z), f"ERA5 12 UTC, {n} days"
+        a_lab = f"500 mb height anomaly vs 1991-2020 ({unit})"
+    else:
+        views = [v for v in R.VIEWS if var in R.GRIDS[R.VIEWS[v][4]]["vars"]]
+        with m2:
+            default = next((i for i, v in enumerate(views) if v.startswith("Northeast")), 0)
+            view = st.selectbox("Map area", views, index=default if var not in ("t2m", "ws10") else 1,
+                                key=f"ps_map_view_{var}")
+        la0, la1, lo0, lo1, grid = R.VIEWS[view]
+        try:
+            got = _grid_period(var, grid, start, end)
+        except Exception as exc:  # noqa: BLE001
+            sub = R.GRIDS[grid]["subdir"]
+            st.info(f"The ERA5 monthly averages for this map are not in the bucket yet ({type(exc).__name__}). "
+                    f"Build them with python build_records_era5.py --monthly-grids"
+                    f"{' --grid wide' if grid == 'wide' else ''} and upload records_era5/{sub}monthly/*.npz to "
+                    f"gs://cawn2/records/era5/{sub}monthly/.")
+            return
+        if got is None:
+            st.info("The ERA5 monthly averages have no months in this period.")
+            return
+        glat, glon, mean_r, normal_r, n, last = got
+        iy = np.nonzero((glat >= la0 - 1e-6) & (glat <= la1 + 1e-6))[0]
+        ix = np.nonzero((glon >= lo0 - 1e-6) & (glon <= lo1 + 1e-6))[0]
+        lat, lon = glat[iy], glon[ix]
+        mean = conv(mean_r[np.ix_(iy, ix)])
+        anom = mean - conv(normal_r[np.ix_(iy, ix)])
+        whole = start.day == 1 and end == end + pd.offsets.MonthEnd(0)
+        src = "ERA5 monthly averages" + ("" if whole else ", partial months counted as whole")
+        a_lab = f"{R.VARS[var]['name']} anomaly vs 1991-2020 ({unit})"
+    lv = _levels(anom)
+
+    @st.cache_data(show_spinner="Drawing the map...", max_entries=16)
+    def _png(var, lat, lon, anom, mean, title, right, a_lab, lv):
+        import scenario_map
+        return scenario_map.panels_png([dict(title=title, right=right, anom=anom, z=mean)], lat, lon, ncols=1,
+                                       colorbar_label=a_lab, footer=f"Shading: anomaly. Lines: period average ({unit}).",
+                                       levels=lv, scale=1.0, line_levels=style["lines"], line_fmt=style["fmt"],
+                                       cmap_name=style["cmap"], tick_step=2)
+
+    png = _png(var, lat, lon, anom, mean, f"{R.VARS[var]['name']}, {label}", src, a_lab, lv)
+    if phone:
+        st.image(png, use_container_width=True)
+    else:
+        st.image(png, width=filled_map.DESKTOP_WIDTH + 120)
+    table_image.download_button(st, "Save map (PNG)", data=png, file_name=f"era5_{var}_{start:%Y%m%d}_{end:%Y%m%d}.png",
+                                mime="image/png", key="ps_era5_png")

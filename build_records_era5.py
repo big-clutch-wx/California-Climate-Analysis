@@ -22,6 +22,7 @@ RUN
   python build_records_era5.py --stats-only       # recompute the records from the cache
   python build_records_era5.py --grid wide        # the 1 degree North Pacific grid (own cache/folder)
   python build_records_era5.py --region-series    # region averages for Period summary (minutes, no download)
+  python build_records_era5.py --monthly-grids    # monthly averages for the anomaly maps (add --grid wide too)
 
 To go faster, run several windows, each on its own years, with --no-stats, then the records once:
   python build_records_era5.py --start 1950 --end 1974 --no-stats
@@ -264,6 +265,38 @@ def write_region_series(cache, out_dir, start, end):
           f"{out_dir / 'region_series.npz'}")
 
 
+def write_monthly_grids(cache, out_dir, start, end):
+    """records_era5/[wide/]monthly/<var>.npz: every grid point's average of each calendar month of each
+    year (00/12 UTC values), for the app's ERA5 anomaly maps over any period."""
+    files = sorted(f for f in cache.glob("rec_*.npz") if ".partial" not in f.name
+                   and start <= int(f.stem.split("_")[1]) <= end)
+    if not files:
+        raise SystemExit("No cached years for the monthly grids.")
+    mdir = out_dir / "monthly"
+    mdir.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    for key in GRID["vars"]:
+        months, means, counts = [], [], []
+        for f in files:
+            with np.load(f) as z:
+                t = pd.DatetimeIndex(z["hours"].astype("datetime64[h]"))
+                v = R.unpack(z[key], key)
+            for m in range(1, 13):
+                sel = np.nonzero(t.month == m)[0]
+                if not len(sel):
+                    continue
+                months.append(t[sel[0]].year * 12 + m - 1)
+                means.append(np.nanmean(v[sel], axis=0))
+                counts.append(len(sel))
+        np.savez_compressed(mdir / f"{key}.npz", months=np.array(months, dtype="int32"),
+                            data=R.pack(np.stack(means), key), counts=np.array(counts, dtype="int16"),
+                            lat=GRID["lat"].astype("float32"), lon=GRID["lon"].astype("float32"),
+                            scale=np.int32(R.VARS[key]["scale"]), units=np.array(R.VARS[key]["units"]),
+                            note=np.array("months = year*12 + month-1; data = monthly mean of 00/12 UTC values"))
+        print(f"  monthly {key}: {len(months)} months, {(mdir / (key + '.npz')).stat().st_size // 1024} KB")
+    print(f"monthly grids in {time.time() - t0:.0f} s -> {mdir}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--key")
@@ -279,6 +312,9 @@ def main():
     ap.add_argument("--region-series", action="store_true",
                     help="only write records_era5/region_series.npz (each variable averaged over each region at "
                          "every time) from the cache; a few minutes, no download")
+    ap.add_argument("--monthly-grids", action="store_true",
+                    help="only write records_era5/[wide/]monthly/<var>.npz (monthly averages at every grid point) "
+                         "from the cache, for the Period summary anomaly maps; no download")
     ap.add_argument("--no-stats", action="store_true",
                     help="only download and cache years; for several windows each given its own --start/--end. "
                          "Run --stats-only once they have all finished.")
@@ -294,6 +330,11 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     upload = f"gs://cawn2/records/era5/{GRID['subdir']}"
     print(f"grid {args.grid}: {len(GRID['lat'])} x {len(GRID['lon'])} points, {', '.join(GRID['vars'])}")
+
+    if args.monthly_grids:
+        write_monthly_grids(cache, out_dir, args.start, args.end)
+        print(f"Upload with:\n  gcloud storage cp {out_dir / 'monthly'}/*.npz {upload}monthly/")
+        return
 
     if args.region_series:
         if args.grid != "fine":

@@ -42,10 +42,10 @@ def _lines():
         return {}
 
 
-def _colormap(levels=LEVELS):
+def _colormap(levels=LEVELS, name="RdBu_r"):
     """Blue-white-red with a white band around zero; grey/purple extremes like a height-anomaly chart."""
     from matplotlib import colormaps
-    base = colormaps["RdBu_r"]
+    base = colormaps[name]
     n = len(levels) - 1
     cols = [base(0.04 + 0.92 * (i + 0.5) / n) for i in range(n)]
     mid = n // 2
@@ -81,12 +81,14 @@ def upsample(field, lat, lon, factor=5):
     return out, lat_f, lon_f
 
 
-def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, levels=LEVELS, sig=None):
+def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, levels=LEVELS, sig=None,
+             line_levels=None, line_fmt="%d", cmap_name="RdBu_r"):
     """One panel on ax. Returns the filled-contour set (for a shared colour bar).
-    sig: optional bool [ny, nx] on the input grid; those points get a stipple dot."""
+    sig: optional bool [ny, nx] on the input grid; those points get a stipple dot.
+    line_levels / line_fmt / cmap_name let other fields than 500 hPa height use the same map."""
     lat = np.asarray(lat, dtype=float)
     lon = np.asarray(lon, dtype=float)
-    cmap, norm = _colormap(levels)
+    cmap, norm = _colormap(levels, cmap_name)
     a, la, lo = upsample(anom_dam, lat, lon)
     z, _, _ = upsample(z_dam, lat, lon)
     X, Y = np.meshgrid(merc_x(lo), merc_y(la))
@@ -105,10 +107,11 @@ def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, l
             ax.plot(merc_x(p[:, 0]), merc_y(p[:, 1]), lw=lw, color=col, solid_capstyle="round")
 
     zmin, zmax = float(np.nanmin(z)), float(np.nanmax(z))
-    lv = HEIGHT_LEVELS[(HEIGHT_LEVELS >= zmin) & (HEIGHT_LEVELS <= zmax)]
+    allv = HEIGHT_LEVELS if line_levels is None else np.asarray(line_levels, dtype=float)
+    lv = allv[(allv >= zmin) & (allv <= zmax)]
     if len(lv) > 1:
         cs = ax.contour(X, Y, z, levels=lv, colors="#1a1a1a", linewidths=0.9)
-        ax.clabel(cs, fmt="%d", fontsize=6.5, inline=True, inline_spacing=3)
+        ax.clabel(cs, fmt=line_fmt, fontsize=6.5, inline=True, inline_spacing=3)
 
     if domain is not None:
         la0, la1, lo0, lo1 = domain
@@ -133,11 +136,11 @@ def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, l
 
 
 def panels_png(panels, lat, lon, ncols=2, domain=None, colorbar_label="", footer="", panel_w=7.1,
-               levels=LEVELS):
+               levels=LEVELS, scale=10.0, line_levels=None, line_fmt="%d", cmap_name="RdBu_r", tick_step=2):
     """A grid of maps in one PNG (bytes).
 
-    panels: list of dicts with anom (m), z (m), title, right (optional text). Fields are in metres;
-    they are shown in decameters.
+    panels: list of dicts with anom, z, title, right (optional text). By default the fields are 500 hPa
+    heights in metres, shown in decameters (scale 10); other fields pass scale=1 and their own levels.
     """
     n = len(panels)
     ncols = max(1, min(ncols, n))
@@ -157,12 +160,13 @@ def panels_png(panels, lat, lon, ncols=2, domain=None, colorbar_label="", footer
         x0 = left + c * (pw + gap_x)
         y0 = H - top - (r + 1) * ph - r * gap_y
         ax = fig.add_axes([x0 / W, y0 / H, pw / W, ph / H])
-        cf = draw_map(ax, lat, lon, np.asarray(p["anom"]) / 10.0, np.asarray(p["z"]) / 10.0,
-                      p["title"], p.get("right", ""), domain=domain, levels=levels, sig=p.get("sig"))
+        cf = draw_map(ax, lat, lon, np.asarray(p["anom"]) / scale, np.asarray(p["z"]) / scale,
+                      p["title"], p.get("right", ""), domain=domain, levels=levels, sig=p.get("sig"),
+                      line_levels=line_levels, line_fmt=line_fmt, cmap_name=cmap_name)
     if cf is not None:
         cax = fig.add_axes([(W * 0.18) / W, 0.72 / H, (W * 0.64) / W, 0.17 / H])
         cb = fig.colorbar(cf, cax=cax, orientation="horizontal", extend="both",
-                          ticks=levels[::2])
+                          ticks=levels[::tick_step])
         cb.ax.tick_params(labelsize=8, length=2)
         cb.set_label(colorbar_label, fontsize=9)
     if footer:
