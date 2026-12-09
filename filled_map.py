@@ -21,6 +21,26 @@ PCT_COLORS = ["#8a4b0c", "#b97a2a", "#dcc07e", "#f3e7c6", "#b6e0a6", "#4caf5b", 
 PCT_UNDER, PCT_OVER = "#6b3606", "#2e0f63"
 
 IN_LEVELS = [0.01, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 10]
+# Inch scales from small to large, all with the same 12 colours; the map picks the smallest that holds
+# nearly all of its stations (see inch_levels), so a dry day and a whole water year both use the range.
+IN_SCALES = [
+    [0.01, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1, 1.5, 2],
+    [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4, 5],
+    IN_LEVELS,
+    [0.01, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20],
+    [0.01, 0.5, 1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40],
+    [0.01, 1, 2, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80],
+    [0.01, 2, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100, 120],
+    [0.01, 5, 10, 20, 30, 40, 50, 60, 80, 100, 120, 160, 200],
+]
+
+
+def inch_levels(values, q=97):
+    """The smallest inch scale whose top holds the q-th percentile of the station totals."""
+    v = np.asarray(values, float)
+    v = v[np.isfinite(v)]
+    top = float(np.percentile(v, q)) if len(v) else 0.0
+    return next((sc for sc in IN_SCALES if sc[-1] >= top), IN_SCALES[-1])
 IN_COLORS = ["#d9f0d3", "#a6dba0", "#5aae61", "#1b7837", "#9ecae1", "#4292c6", "#2166ac",
              "#08306b", "#807dba", "#6a51a3", "#c51b7d", "#8e0152"]
 IN_OVER = "#49006a"
@@ -159,7 +179,7 @@ def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, foot
         extend, label, fmt = "both", "% of normal", lambda v: f"{v:.0f}%"
         tick_fmt = fmt
     else:
-        levels, colors = IN_LEVELS, IN_COLORS
+        levels, colors = inch_levels(values), IN_COLORS
         cmap = mcolors.ListedColormap(colors)
         cmap.set_over(IN_OVER)
         extend, label = "max", "inches"
