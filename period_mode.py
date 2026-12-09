@@ -43,6 +43,26 @@ def _period(start, end, data_dir):
     return station_map.station_period(start, end, _monthly(data_dir), data_dir)
 
 
+@st.cache_data(ttl=6 * 3600, show_spinner="Adding up the same days in every year for the ranking...", max_entries=12)
+def _by_year(start, end, data_dir):
+    return station_map.period_by_year(start, end, data_dir)
+
+
+def _ordinal(n):
+    n = int(n)
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def _year_label(start, end, year, wy=False):
+    if wy:
+        return f"{year}-{str(year + 1)[2:]}"
+    s = start - pd.DateOffset(years=start.year - year)
+    e = end - pd.DateOffset(years=start.year - year)
+    if start.month == end.month and start.year == end.year:
+        return f"{s:%b %Y}"
+    return f"{s.year}-{str(e.year)[2:]}" if e.year != s.year else str(s.year)
+
+
 @st.cache_data(ttl=3 * 3600, show_spinner=False)
 def _latest(data_dir):
     return station_map.latest_reported_day(data_dir)
@@ -140,16 +160,57 @@ def render(station_scope, meta, data_dir, refresh_button, selected_regions, phon
         m5.metric("Wettest station", f"{top['total']:.2f} in")
         m5.caption(str(top["name"]))
 
+    # ---- rank among all years -------------------------------------------------------
+    rank_txt = ""
+    ranks = None
+    if ndays <= 366:
+        try:
+            ranks = station_map.rank_years(_by_year(start, end, str(data_dir)), ids, ndays, max_missing)
+        except Exception as exc:  # noqa: BLE001
+            st.caption(f"Could not rank the years ({type(exc).__name__}).")
+    if ranks is not None and (ranks["year"] == start.year).any():
+        me = ranks[ranks["year"] == start.year].iloc[0]
+        n_y = len(ranks)
+        wet, dry = int(me["wet_rank"]), int(me["dry_rank"])
+        side = f"{_ordinal(wet)} wettest" if wet <= dry else f"{_ordinal(dry)} driest"
+        rank_txt = f"{side} of {n_y} since {int(ranks['year'].min())}"
+        r1, r2, r3 = st.columns(3)
+        r1.metric("Rank", f"{_ordinal(wet) if wet <= dry else _ordinal(dry)} {'wettest' if wet <= dry else 'driest'}",
+                  help="Among the same calendar days in every year with enough stations. Each year's value is "
+                       "its stations' total over their own long-term averages, so a changing network does not tilt it.")
+        r2.metric("Years ranked", f"{n_y}", help=f"{int(ranks['year'].min())} on" + (" (same days each year)" if partial else ""))
+        r3.metric("Wettest year", _year_label(start, end, wy=label.startswith('Water year'), year=int(ranks.loc[ranks['pct'].idxmax(), 'year'])),
+                  f"{ranks['pct'].max():.0f}% of average", delta_color="off")
+        with st.expander(f"Every year, {label.split(' (')[0]}{' (same days)' if partial else ''}"):
+            import plotly.graph_objects as go
+            colors = ["#d97706" if y == start.year else "#3b82f6" for y in ranks["year"]]
+            fig = go.Figure(go.Bar(x=ranks["year"], y=ranks["pct"], marker_color=colors,
+                                   customdata=np.c_[ranks["wet_rank"], ranks["stations"]],
+                                   hovertemplate="%{x}: %{y:.0f}% of average<br>#%{customdata[0]} wettest, "
+                                                 "%{customdata[1]} stations<extra></extra>"))
+            fig.add_hline(y=100, line_color="#888", line_width=1)
+            fig.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="% of average",
+                              showlegend=False)
+            st.plotly_chart(fig, use_container_width=True, key="ps_rank_chart")
+            tab = ranks.sort_values("wet_rank").assign(
+                Period=lambda t: [_year_label(start, end, int(y), label.startswith('Water year')) for y in t["year"]])
+            tab = tab.rename(columns={"wet_rank": "Wettest rank", "pct": "% of average", "stations": "Stations"})
+            table_image.show_table(st, tab[["Wettest rank", "Period", "% of average", "Stations"]].round({"% of average": 0}),
+                                   use_container_width=True, hide_index=True, title=f"{scope}: {label}, every year")
+    elif ndays > 366:
+        st.caption("Rankings are for periods of a year or less.")
+
     # ---- map ---------------------------------------------------------------------
+    rank_bit = f"\n{scope}: {rank_txt}" if rank_txt else ""
     if shows == "% of normal":
         dm = d.dropna(subset=["pct"])
         filled_map.show(st, dm["lat"], dm["lon"], dm["pct"], f"Precipitation vs normal, {label}",
                         f"% of the 1991-2020 average over the days each station reported · {len(dm):,} stations, "
-                        f"at most {max_missing} missing days", kind="pct", phone=phone, key="ps_png",
+                        f"at most {max_missing} missing days{rank_bit}", kind="pct", phone=phone, key="ps_png",
                         file_name=f"precip_pct_{start:%Y%m%d}_{end:%Y%m%d}.png")
     else:
         filled_map.show(st, d["lat"], d["lon"], d["total"], f"Precipitation, {label}",
-                        f"Total in inches · {len(d):,} stations, at most {max_missing} missing days",
+                        f"Total in inches · {len(d):,} stations, at most {max_missing} missing days{rank_bit}",
                         kind="inches", phone=phone, key="ps_png",
                         file_name=f"precip_in_{start:%Y%m%d}_{end:%Y%m%d}.png")
     with st.expander("Stations"):
@@ -325,6 +386,7 @@ def _era5_maps(start, end, label, phone):
             return
         lat, lon, a, z, n, last = got
         anom, mean, src = conv(a), conv(z), f"ERA5 12 UTC, {n} days"
+        note = ""
         a_lab = f"500 mb height anomaly vs 1991-2020 ({unit})"
     else:
         views = [v for v in R.VIEWS if var in R.GRIDS[R.VIEWS[v][4]]["vars"]]
@@ -352,19 +414,20 @@ def _era5_maps(start, end, label, phone):
         mean = conv(mean_r[np.ix_(iy, ix)])
         anom = mean - conv(normal_r[np.ix_(iy, ix)])
         whole = start.day == 1 and end == end + pd.offsets.MonthEnd(0)
-        src = "ERA5 monthly averages" + ("" if whole else ", partial months counted as whole")
+        src = "ERA5 monthly averages"
+        note = "" if whole else " Partial months use their whole-month average."
         a_lab = f"{R.VARS[var]['name']} anomaly vs 1991-2020 ({unit})"
     lv = _levels(anom)
 
     @st.cache_data(show_spinner="Drawing the map...", max_entries=16)
-    def _png(var, lat, lon, anom, mean, title, right, a_lab, lv):
+    def _png(var, lat, lon, anom, mean, title, right, a_lab, lv, note):
         import scenario_map
         return scenario_map.panels_png([dict(title=title, right=right, anom=anom, z=mean)], lat, lon, ncols=1,
-                                       colorbar_label=a_lab, footer=f"Shading: anomaly. Lines: period average ({unit}).",
+                                       colorbar_label=a_lab, footer=f"Shading: anomaly. Lines: period average ({unit}).{note}",
                                        levels=lv, scale=1.0, line_levels=style["lines"], line_fmt=style["fmt"],
                                        cmap_name=style["cmap"], tick_step=2)
 
-    png = _png(var, lat, lon, anom, mean, f"{R.VARS[var]['name']}, {label}", src, a_lab, lv)
+    png = _png(var, lat, lon, anom, mean, f"{R.VARS[var]['name']}, {label}", src, a_lab, lv, note)
     if phone:
         st.image(png, use_container_width=True)
     else:

@@ -125,14 +125,37 @@ def draw_map(ax, lat, lon, anom_dam, z_dam, title, right_text="", domain=None, l
     ax.set_yticks([])
     for s in ax.spines.values():
         s.set_linewidth(0.8)
-    ax.set_title(title, loc="left", fontsize=11, fontweight="bold", pad=5)
+    t = ax.set_title(title, loc="left", fontsize=11, fontweight="bold", pad=5)
     if right_text:
-        ax.text(1.0, 1.012, right_text, transform=ax.transAxes, ha="right", va="bottom",
-                fontsize=7.5, color="#444444")
+        r = ax.text(1.0, 1.012, right_text, transform=ax.transAxes, ha="right", va="bottom",
+                    fontsize=7.5, color="#444444")
+        _fit_header(ax, t, r)
     ax.text(0.995, 0.012, SITE, transform=ax.transAxes, ha="right", va="bottom", fontsize=7,
             fontweight="bold", color="#777777", zorder=6,
             bbox=dict(boxstyle="square,pad=0.2", fc="white", ec="none", alpha=0.75))
     return cf
+
+
+def _fit_header(ax, t, r, gap_px=12):
+    """Keep the bold title and the small right-hand note from running into each other: shrink the
+    title a little, then move the note inside the map's top-right corner if it still does not fit."""
+    try:
+        rend = ax.figure.canvas.get_renderer()
+    except Exception:  # noqa: BLE001
+        return
+
+    def clash():
+        return t.get_window_extent(rend).x1 + gap_px > r.get_window_extent(rend).x0
+
+    size = 11.0
+    while clash() and size > 8.5:
+        size -= 0.5
+        t.set_fontsize(size)
+    if clash():
+        r.set_position((0.995, 0.985))
+        r.set_va("top")
+        r.set_zorder(6)
+        r.set_bbox(dict(boxstyle="square,pad=0.25", fc="white", ec="none", alpha=0.8))
 
 
 def panels_png(panels, lat, lon, ncols=2, domain=None, colorbar_label="", footer="", panel_w=7.1,

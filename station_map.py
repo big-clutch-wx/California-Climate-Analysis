@@ -307,3 +307,67 @@ def station_period(start, end, monthly, data_dir=".", normal=(1991, 2020), min_n
     s["missing"] = ndays - s["reported"]
     s["pct"] = np.where(s["normal_reported"] > 0.005, 100 * s["total"] / s["normal_reported"], np.nan)
     return s.reset_index()[cols]
+
+
+def period_by_year(start, end, data_dir=".", first_year=None):
+    """Every station's precipitation over the same calendar days as [start, end] in every year of the
+    record: a row per station and window, with `year` = the year the window starts, total (in) and
+    reported (days with a report). Windows are [start, end] moved back whole years (Feb 29 becomes
+    Feb 28). Meant for periods of at most a year, so the windows do not overlap."""
+    start, end = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
+    files = _decade_files(pd.Timestamp(1800, 1, 1), end, data_dir)
+    cols = ["station_id", "year", "total", "reported"]
+    if not files:
+        return pd.DataFrame(columns=cols)
+    if first_year is None:
+        first_year = min(int(Path(f).stem.split("_")[1]) for f in files)
+    wins = []
+    for k in range(0, start.year - first_year + 1):
+        s = start - pd.DateOffset(years=k)
+        e = end - pd.DateOffset(years=k)
+        wins.append((int(s.year), f"{s:%Y-%m-%d}", f"{e:%Y-%m-%d}"))
+    import duckdb
+    flist = ", ".join(f"'{f}'" for f in files)
+    vals = ", ".join(f"({y}, '{s}', '{e}')" for y, s, e in wins)
+    sql = f"""
+        WITH w(year, s, e) AS (VALUES {vals}),
+        r AS (
+            SELECT station_id, SUBSTR(CAST(date AS VARCHAR), 1, 10) AS d, {PRECIP_SQL} AS p
+            FROM read_parquet([{flist}], union_by_name=true)
+            WHERE SUBSTR(CAST(date AS VARCHAR), 1, 10) BETWEEN '{wins[-1][1]}' AND '{wins[0][2]}'
+        )
+        SELECT r.station_id, w.year, SUM(r.p) AS total, COUNT(r.p) AS reported
+        FROM r JOIN w ON r.d >= w.s AND r.d <= w.e
+        WHERE r.p IS NOT NULL AND r.p >= 0 AND r.p < 25
+        GROUP BY 1, 2
+    """
+    con = duckdb.connect()
+    try:
+        g = con.execute(sql).df()
+    finally:
+        con.close()
+    return g[cols] if len(g) else pd.DataFrame(columns=cols)
+
+
+def rank_years(by_year, ids, ndays, max_missing, min_years=10, min_share=0.2):
+    """Rank the years for the stations in `ids`.
+
+    A station counts in a year when it reported all but `max_missing` days. Its average is its mean
+    total over the years it counted (it needs `min_years` of them). A year's index is the counted
+    stations' total over their averages, in % (like % of normal, so a changing network does not tilt
+    it). Years with fewer than `min_share` of the typical station count (median since 1991) are
+    left out. Returns year, pct, stations, wet_rank (1 = wettest), dry_rank, sorted by year."""
+    d = by_year[by_year["station_id"].isin(set(ids)) & (by_year["reported"] >= ndays - max_missing)]
+    if d.empty:
+        return pd.DataFrame(columns=["year", "pct", "stations", "wet_rank", "dry_rank"])
+    st_ = d.groupby("station_id")["total"].agg(["mean", "size"])
+    st_ = st_[(st_["size"] >= min_years) & (st_["mean"] > 0.005)]
+    d = d.join(st_["mean"].rename("avg"), on="station_id", how="inner")
+    y = d.groupby("year").agg(total=("total", "sum"), avg=("avg", "sum"), stations=("station_id", "size"))
+    recent = y.loc[y.index >= 1991, "stations"]
+    need = max(3, int(min_share * (recent.median() if len(recent) else y["stations"].median())))
+    y = y[y["stations"] >= need]
+    y["pct"] = 100 * y["total"] / y["avg"]
+    y["wet_rank"] = y["pct"].rank(ascending=False, method="min").astype(int)
+    y["dry_rank"] = y["pct"].rank(ascending=True, method="min").astype(int)
+    return y.reset_index()[["year", "pct", "stations", "wet_rank", "dry_rank"]]
