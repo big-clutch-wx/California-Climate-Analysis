@@ -200,9 +200,14 @@ def render(station_scope, refresh_button, meta, data_dir, phone=False):
     except Exception as exc:  # noqa: BLE001
         st.error(f"Could not read station data: {exc}")
         return
-    tot = tot[tot["n"] >= nwin]                         # only stations that reported every day
+    max_missing = 0
+    if nwin > 1:
+        max_missing = st.slider("Most missing days a station may have", 0, nwin - 1, 0, key=f"dx_missing_{nwin}",
+                                help="Stations missing more days than this are left out. A station with gaps adds "
+                                     "up only the days it reported, so its total comes out low.")
+    tot = tot[tot["n"] >= nwin - max_missing]
     if tot.empty:
-        st.info("No station reported every day of this period.")
+        st.info("No station has few enough missing days in this period.")
         return
     m = pd.DataFrame.from_dict(meta, orient="index")[["lat", "lon", "name"]]
     df = tot.join(m, on="station_id", how="inner").rename(columns={"total": "value"})
@@ -218,7 +223,8 @@ def render(station_scope, refresh_button, meta, data_dir, phone=False):
     span = f"{day:%b %d, %Y}" if nwin == 1 else f"{day:%b %d}-{end:%b %d, %Y}"
     if style == "Filled":
         filled_map.show(st, df["lat"], df["lon"], df["value"], f"Precipitation, {span}",
-                        f"{nwin}-day total from {len(df):,} stations reporting every day · inches",
+                        f"{nwin}-day total from {len(df):,} stations"
+                        f"{' reporting every day' if max_missing == 0 else f', at most {max_missing} missing days'} · inches",
                         kind="inches", phone=phone, key="dx_filled_png", file_name=f"precip_{day:%Y%m%d}_{nwin}d.png")
     else:
         st.plotly_chart(station_map.fig_station_map(df, f"Precipitation, {span} (in)", phone=phone),

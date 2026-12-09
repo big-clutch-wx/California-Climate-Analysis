@@ -49,6 +49,39 @@ def _mask():
         return z["lat"].astype(float), z["lon"].astype(float), land, ca
 
 
+@lru_cache(maxsize=1)
+def region_polygons():
+    """{name: (lon array, lat array)} of the official hydrologic regions (compare.py), California left out."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("compare_engine_fm", HERE / "compare.py")
+    eng = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(eng)
+    out = {}
+    for name, reg in eng.get_official_regions().items():
+        if name == "California":
+            continue
+        p = np.array(reg["polygon"], dtype=float)          # (lat, lon)
+        p = np.vstack([p, p[:1]])
+        out[name] = _on_land(p[:, 1], p[:, 0])
+    return out
+
+
+def _on_land(lon, lat, step=0.01):
+    """The outline split into short pieces, with the pieces over water dropped (NaN), so region borders
+    stop at the coast."""
+    xs, ys = [], []
+    for a in range(len(lon) - 1):
+        n = max(2, int(np.hypot(lon[a + 1] - lon[a], lat[a + 1] - lat[a]) / step))
+        xs.append(np.linspace(lon[a], lon[a + 1], n, endpoint=False))
+        ys.append(np.linspace(lat[a], lat[a + 1], n, endpoint=False))
+    x, y = np.concatenate(xs + [lon[-1:]]), np.concatenate(ys + [lat[-1:]])
+    mlat, mlon, land, _ = _mask()
+    iy = np.clip(np.rint((y - mlat[0]) / (mlat[1] - mlat[0])).astype(int), 0, len(mlat) - 1)
+    ix = np.clip(np.rint((x - mlon[0]) / (mlon[1] - mlon[0])).astype(int), 0, len(mlon) - 1)
+    wet = ~land[iy, ix]
+    return np.where(wet, np.nan, x), np.where(wet, np.nan, y)
+
+
 def _blur(a, passes=2):
     """3x3 box blur that ignores NaN (keeps the field inside the mask smooth at the edges)."""
     for _ in range(passes):
@@ -104,7 +137,8 @@ def value_at(lat, lon, grid, la, lo):
     return float(np.nanmean(win)) if np.isfinite(win).any() else np.nan
 
 
-def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, footer="", show_stations=False):
+def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, footer="", show_stations=False,
+           highlight=()):
     """PNG bytes of the filled map."""
     import matplotlib
 
@@ -158,6 +192,19 @@ def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, foot
         if key in lines:
             p = lines[key]
             ax.plot(SM.merc_x(p[:, 0]), SM.merc_y(p[:, 1]), color=col, lw=lw, zorder=4)
+    try:                                                  # hydrologic region borders; selected ones bold
+        polys = region_polygons()
+    except Exception:  # noqa: BLE001
+        polys = {}
+    for name, (plo, pla) in polys.items():
+        if name in highlight:
+            continue
+        ax.plot(SM.merc_x(plo), SM.merc_y(pla), color="#4a4a4a", lw=0.55, ls=(0, (4, 2)), alpha=0.8, zorder=4.5)
+    for name in highlight:
+        if name in polys:
+            plo, pla = polys[name]
+            ax.plot(SM.merc_x(plo), SM.merc_y(pla), color="white", lw=3.6, zorder=5.5, solid_joinstyle="round")
+            ax.plot(SM.merc_x(plo), SM.merc_y(pla), color="#c53030", lw=2.0, zorder=5.6, solid_joinstyle="round")
     if show_stations:
         ax.plot(SM.merc_x(np.asarray(slon)), SM.merc_y(np.asarray(slat)), ls="none", marker="o", ms=1.2,
                 mfc="#333333", mec="none", alpha=0.45, zorder=5)
@@ -196,16 +243,21 @@ def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, foot
 
 
 def show(st, slat, slon, values, title, subtitle="", kind="pct", phone=False, key="filled", file_name="map.png",
-         footer="", show_stations=False):
+         footer="", show_stations=False, highlight=None):
+    """highlight: region names drawn bold; by default the sidebar selection (session_state map_highlight)."""
     """Render (cached) and put the map and a download button on the page."""
     import table_image
 
+    if highlight is None:
+        highlight = st.session_state.get("map_highlight", ())
+    highlight = tuple(highlight)
+
     @st.cache_data(show_spinner="Drawing the map...", max_entries=16)
-    def _png(slat, slon, values, title, subtitle, kind, phone, footer, show_stations):
-        return render(slat, slon, values, title, subtitle, kind, phone, footer, show_stations)
+    def _png(slat, slon, values, title, subtitle, kind, phone, footer, show_stations, highlight):
+        return render(slat, slon, values, title, subtitle, kind, phone, footer, show_stations, highlight)
 
     png = _png(np.asarray(slat, float), np.asarray(slon, float), np.asarray(values, float), title, subtitle,
-               kind, phone, footer, show_stations)
+               kind, phone, footer, show_stations, highlight)
     if phone:
         st.image(png, use_container_width=True)
     else:

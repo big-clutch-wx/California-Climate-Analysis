@@ -256,3 +256,54 @@ def with_locations(df, meta):
     """Add lat, lon, name to a frame with station_id (rows without a location are dropped)."""
     m = pd.DataFrame.from_dict(meta, orient="index")[["lat", "lon", "name"]]
     return df.join(m, on="station_id", how="inner")
+
+
+def station_period(start, end, monthly, data_dir=".", normal=(1991, 2020), min_normal_months=15):
+    """Every station's precipitation over [start, end] with its normal.
+
+    monthly: station_monthly() table, for the normals. A station's normal daily precipitation in a
+    calendar month = its total over the normal years' nearly complete months (at most 3 missing days)
+    divided by their reporting days, from at least `min_normal_months` such months.
+    Returns station_id, total (in, reported days only), reported, days, missing, normal_reported (normal over
+    the days it reported), normal_full (over every day), pct (total / normal_reported)."""
+    start, end = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
+    files = _decade_files(start, end, data_dir)
+    cols = ["station_id", "total", "reported", "days", "missing", "normal_reported", "normal_full", "pct"]
+    if not files:
+        return pd.DataFrame(columns=cols)
+    import duckdb
+    flist = ", ".join(f"'{f}'" for f in files)
+    sql = f"""
+        WITH r AS (
+            SELECT station_id, CAST(SUBSTR(CAST(date AS VARCHAR), 6, 2) AS INTEGER) AS m, {PRECIP_SQL} AS p
+            FROM read_parquet([{flist}], union_by_name=true)
+            WHERE SUBSTR(CAST(date AS VARCHAR), 1, 10) BETWEEN '{start:%Y-%m-%d}' AND '{end:%Y-%m-%d}'
+        )
+        SELECT station_id, m, SUM(p) AS tot, COUNT(p) AS n FROM r
+        WHERE p IS NOT NULL AND p >= 0 AND p < 25 GROUP BY 1, 2
+    """
+    con = duckdb.connect()
+    try:
+        g = con.execute(sql).df()
+    finally:
+        con.close()
+    if g.empty:
+        return pd.DataFrame(columns=cols)
+    dim = np.array([0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
+    mo = monthly[(monthly["y"] >= normal[0]) & (monthly["y"] <= normal[1])]
+    mo = mo[mo["n"] >= dim[mo["m"].to_numpy()] - 3]
+    clim = mo.groupby(["station_id", "m"]).agg(t=("total", "sum"), n=("n", "sum"), k=("total", "size"))
+    clim = clim[clim["k"] >= min_normal_months]
+    clim = (clim["t"] / clim["n"]).rename("daily")
+    days_in = pd.Series(pd.date_range(start, end, freq="D").month).value_counts()   # days per calendar month
+    g = g.join(clim, on=["station_id", "m"])
+    g["norm_rep"] = g["n"] * g["daily"]
+    g["norm_full"] = g["m"].map(days_in).astype(float) * g["daily"]
+    s = g.groupby("station_id").agg(total=("tot", "sum"), reported=("n", "sum"),
+                                    normal_reported=("norm_rep", lambda x: x.sum(min_count=len(x))),
+                                    normal_full=("norm_full", lambda x: x.sum(min_count=len(x))))
+    ndays = int((end - start).days) + 1
+    s["days"] = ndays
+    s["missing"] = ndays - s["reported"]
+    s["pct"] = np.where(s["normal_reported"] > 0.005, 100 * s["total"] / s["normal_reported"], np.nan)
+    return s.reset_index()[cols]

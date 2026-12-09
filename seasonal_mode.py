@@ -195,8 +195,12 @@ def render(station_scope, refresh_button, meta, data_dir, phone=False):
     if st.toggle("Show the station map", value=not phone, key="sa_map",
                  help="Needs every station's monthly totals, which take a few seconds to build the first "
                       "time each day."):
+        max_missing = st.slider("Most missing days per month at a station", 0, 15, 3, key="sa_missing",
+                                help="A season counts at a station only if every month in it has at most this "
+                                     "many missing days. Larger values keep more stations but let incomplete "
+                                     "months pull their totals down.")
         try:
-            sm = sa.station_composite(_monthly(str(data_dir)), months, list(an.index))
+            sm = sa.station_composite(_monthly(str(data_dir)), months, list(an.index), max_missing=max_missing)
         except Exception as exc:  # noqa: BLE001
             st.error(f"Could not build the station map: {exc}")
             sm = pd.DataFrame()
@@ -215,7 +219,7 @@ def render(station_scope, refresh_button, meta, data_dir, phone=False):
                     df, f"{wname} precipitation in the analog seasons, % of 1991-2020 normal", kind="pct", phone=phone),
                     use_container_width=True, config=oscillation_mode._PLOT_CONFIG)
             st.caption(f"{len(df):,} stations with a 1991-2020 normal from at least 15 complete seasons and at "
-                       f"least half of the analog seasons on record. The filled map spreads them over the state, so "
+                       f"least half of the analog seasons on record, counting only months with at most {max_missing} missing days. The filled map spreads them over the state, so "
                        f"areas far from any station (parts of the deserts and the northeast) are rough estimates.")
 
     # ---- how well this has worked -------------------------------------------------

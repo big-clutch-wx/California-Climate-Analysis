@@ -219,13 +219,13 @@ def hindcast(drv, total, k):
     return r, hit, len(fc)
 
 
-def station_composite(monthly, months, years, min_normal_years=15):
+def station_composite(monthly, months, years, min_normal_years=15, max_missing=3):
     """% of normal at each station for the mean of `years`, from the long monthly table
     (station_id, y, m, total, n). A season counts at a station only when every month in it is
-    nearly complete (at most 3 missing days)."""
+    nearly complete (at most `max_missing` missing days)."""
     m = monthly[monthly["m"].isin(months)].copy()
     dim = np.array([0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
-    m = m[m["n"] >= dim[m["m"].to_numpy()] - 3]
+    m = m[m["n"] >= dim[m["m"].to_numpy()] - max_missing]
     m["sy"] = m["y"] + ((m["m"] >= months[0]) & wraps(months)).astype(int)
     g = m.groupby(["station_id", "sy"]).agg(tot=("total", "sum"), nm=("m", "size"))
     g = g[g["nm"] == len(months)].reset_index()

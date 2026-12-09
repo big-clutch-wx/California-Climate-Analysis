@@ -766,8 +766,11 @@ st.sidebar.markdown("### Analysis Mode")
 
 # Three groups of modes. Each group is its own radio; picking in one clears the others.
 # The option values stay the internal mode names; MODE_LABELS is what people see.
+# regions drawn bold on the filled precipitation maps (filled_map.show reads this)
+st.session_state["map_highlight"] = [r for r in selected_regions if r != "California"]
+
 MODE_GROUPS = {
-    "History": ["Comparison Mode", "Extremes / Records"],
+    "History": ["Comparison Mode", "Period Summary", "Extremes / Records"],
     "Forecasts": ["Short-Range Forecast (REFS)", "Regional Forecast (WN2)",
                   "Single-Point Forecast (Model Blend)", "Seasonal Forecast (SEAS5)", "Forecast vs Records"],
     "Patterns": ["Oscillations", "Seasonal Analogs", "Analog Search and Scenarios", "Past Day Explorer"],
@@ -783,6 +786,7 @@ MODE_LABELS = {
     "Analog Search and Scenarios": "Analog search and scenarios",
     "Seasonal Analogs": "Seasonal analogs",
     "Forecast vs Records": "Forecast vs records",
+    "Period Summary": "Period summary",
     "Past Day Explorer": "Past day explorer",
 }
 if "mode_choice" not in st.session_state:
@@ -2974,6 +2978,11 @@ elif analysis_mode == "Oscillations":
 
     oscillation_mode.render(region_station_scope, forecast_refresh_button,
                             phone=looks_like_phone())
+
+elif analysis_mode == "Period Summary":
+    import period_mode
+    period_mode.render(region_station_scope, load_metadata(str(DATA_DIR)), DATA_DIR, forecast_refresh_button,
+                       selected_regions, phone=looks_like_phone())
 
 elif analysis_mode == "Forecast vs Records":
     try:

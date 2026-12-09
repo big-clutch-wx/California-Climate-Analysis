@@ -21,6 +21,7 @@ RUN
   python build_records_era5.py                    # 1950 to now (resumable: years are cached)
   python build_records_era5.py --stats-only       # recompute the records from the cache
   python build_records_era5.py --grid wide        # the 1 degree North Pacific grid (own cache/folder)
+  python build_records_era5.py --region-series    # region averages for Period summary (minutes, no download)
 
 To go faster, run several windows, each on its own years, with --no-stats, then the records once:
   python build_records_era5.py --start 1950 --end 1974 --no-stats
@@ -218,6 +219,51 @@ def write_stats(out_dir, key, res, years, n):
                       "*_time: hours since 1970-01-01 UTC"))
 
 
+def region_masks():
+    """{region name: bool [ny, nx]} of fine-grid points inside each official region (compare.py)."""
+    import importlib.util
+    from matplotlib.path import Path as MPath
+    spec = importlib.util.spec_from_file_location("compare_engine", Path(__file__).resolve().parent / "compare.py")
+    eng = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(eng)
+    X, Y = np.meshgrid(GRID["lon"], GRID["lat"])
+    pts = np.column_stack([X.ravel(), Y.ravel()])
+    out = {}
+    for name, reg in eng.get_official_regions().items():
+        poly = np.array([(lo, la) for la, lo in reg["polygon"]])
+        m = MPath(poly).contains_points(pts).reshape(X.shape)
+        if m.sum() == 0:                                   # a very small region: its nearest point
+            c = poly.mean(axis=0)
+            m[np.argmin(np.abs(GRID["lat"] - c[1])), np.argmin(np.abs(GRID["lon"] - c[0]))] = True
+        out[name] = m
+    return out
+
+
+def write_region_series(cache, out_dir, start, end):
+    """records_era5/region_series.npz: the average of each variable over each region at every cached
+    00/12 UTC time (for the app's period summaries)."""
+    files = sorted(f for f in cache.glob("rec_*.npz") if ".partial" not in f.name
+                   and start <= int(f.stem.split("_")[1]) <= end)
+    if not files:
+        raise SystemExit("No cached years for the region series.")
+    masks = region_masks()
+    names = list(masks)
+    hours, data = [], {k: [] for k in GRID["vars"]}
+    t0 = time.time()
+    for f in files:
+        with np.load(f) as z:
+            hours.append(z["hours"])
+            for k in GRID["vars"]:
+                v = R.unpack(z[k], k)                      # [time, ny, nx]
+                data[k].append(np.stack([np.nanmean(v[:, masks[n]], axis=1) for n in names], axis=1))
+    np.savez_compressed(out_dir / "region_series.npz", hours=np.concatenate(hours).astype("int64"),
+                        regions=np.array(names), points=np.array([int(masks[n].sum()) for n in names]),
+                        **{k: np.concatenate(v).astype("float32") for k, v in data.items()},
+                        units=np.array([R.VARS[k]["units"] for k in GRID["vars"]]), vars=np.array(GRID["vars"]))
+    print(f"region series: {len(names)} regions, {sum(len(h) for h in hours)} times, {time.time() - t0:.0f} s -> "
+          f"{out_dir / 'region_series.npz'}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--key")
@@ -230,6 +276,9 @@ def main():
     ap.add_argument("--inspect", action="store_true")
     ap.add_argument("--test-year", type=int)
     ap.add_argument("--stats-only", action="store_true")
+    ap.add_argument("--region-series", action="store_true",
+                    help="only write records_era5/region_series.npz (each variable averaged over each region at "
+                         "every time) from the cache; a few minutes, no download")
     ap.add_argument("--no-stats", action="store_true",
                     help="only download and cache years; for several windows each given its own --start/--end. "
                          "Run --stats-only once they have all finished.")
@@ -245,6 +294,13 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     upload = f"gs://cawn2/records/era5/{GRID['subdir']}"
     print(f"grid {args.grid}: {len(GRID['lat'])} x {len(GRID['lon'])} points, {', '.join(GRID['vars'])}")
+
+    if args.region_series:
+        if args.grid != "fine":
+            raise SystemExit("The region series uses the fine grid.")
+        write_region_series(cache, out_dir, args.start, args.end)
+        print(f"Upload with:\n  gcloud storage cp {out_dir / 'region_series.npz'} gs://cawn2/records/era5/")
+        return
 
     sfc = pl = None
     if not args.stats_only:
@@ -335,6 +391,8 @@ def main():
         res = compute_stats(times, vals, key)
         write_stats(out_dir, key, res, years, len(times))
         print(f"  {key}: {len(times)} times, done in {time.time() - t0:.0f} s")
+    if args.grid == "fine":
+        write_region_series(cache, out_dir, args.start, args.end)
     print(f"Wrote {out_dir}/*.npz. Upload with:\n  gcloud storage cp {out_dir}/*.npz {upload}")
 
 
