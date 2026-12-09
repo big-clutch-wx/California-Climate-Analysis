@@ -329,44 +329,99 @@ def _z500():
     return oscillation_mode._z500_prep()
 
 
-def _z500_period(start, end):
-    """Plain (not detrended) 500 hPa anomaly vs 1991-2020 and mean height over the days, from the archive."""
+BASE = (1991, 2020)
+SHADING = ["Anomaly", "Normalized anomaly", "Percentile"]
+PCT_LEVELS = np.array([0, 2, 5, 10, 20, 30, 40, 60, 70, 80, 90, 95, 98, 100], dtype=float)
+SIGMA_LEVELS = np.arange(-3, 3.01, 0.5)
+
+
+def _shift(t, k):
+    return t - pd.DateOffset(years=k)
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner="Averaging the same days in every year (500 mb)...", max_entries=12)
+def _z500_years(start, end):
+    """The period's 500 hPa anomaly in every year from the archive (same calendar days), plain (vs the
+    1991-2020 normal) and detrended, plus the target period's mean height. Target is the last row."""
     import analogs
     import scenarios
     prep = _z500()
-    days = pd.date_range(start, end, freq="D")
-    idx = scenarios.archive_indices(prep, days)
-    if not len(idx):
+    tgt = scenarios.archive_indices(prep, pd.date_range(start, end, freq="D"))
+    if not len(tgt):
         return None
-    a, z = scenarios.composite(prep, idx)
-    if prep.trend is not None:                         # put the trend back: anomaly against the normal
-        icpt, slope = prep.trend
+    first = int(pd.Timestamp(prep.dates[0]).year) + 1
+    years, plain, detr = [], [], []
+    icpt, slope = prep.trend if prep.trend is not None else (0.0, 0.0)
+    for y in range(first, start.year + 1):
+        k = start.year - y
+        idx = tgt if k == 0 else scenarios.archive_indices(prep, pd.date_range(_shift(start, k), _shift(end, k), freq="D"))
+        if len(idx) < 0.9 * len(tgt):
+            continue
+        a = np.nanmean(prep.anom[idx].astype(float), axis=0)
         tm = float(np.mean(analogs._year_frac(prep.dates[idx])))
-        a = a + (icpt + slope * tm).reshape(a.shape)
-    return prep.lat, prep.lon, a, z, len(idx), pd.Timestamp(prep.dates[idx[-1]])
+        years.append(y)
+        detr.append(a)
+        plain.append(a + np.reshape(icpt + slope * tm, a.shape))
+    _, z = scenarios.composite(prep, tgt)
+    return (prep.lat, prep.lon, np.array(years), np.array(plain), np.array(detr), z, len(tgt))
 
 
-def _grid_period(var, grid, start, end):
-    """Period mean and anomaly vs 1991-2020 from the monthly grids, weighting each month by its days in
-    the period (exact for whole months; a partial month counts with its whole-month average)."""
+@st.cache_data(ttl=24 * 3600, show_spinner="Averaging the same months in every year...", max_entries=12)
+def _grid_years(var, grid, start, end):
+    """The period's mean in every year from the monthly grids: each month weighted by its days in the
+    period (a partial month counts with its whole-month average). Uses the months the target period
+    has data for, and only years with all of them. Target is the last row."""
     g = _monthly_grid(var, grid)
     months = g["months"].astype(int)
-    data = R.unpack(g["data"], var)
+    have = {m: i for i, m in enumerate(months)}
     days = pd.date_range(start, end, freq="D")
     key = pd.Series(1, index=days.year * 12 + days.month - 1).groupby(level=0).sum()
-    have = {m: i for i, m in enumerate(months)}
-    use = [(have[m], w) for m, w in key.items() if m in have]
-    if not use:
+    key = key[[m in have for m in key.index]]
+    if key.empty:
         return None
-    w = np.array([u[1] for u in use], dtype=float)
-    mean = np.tensordot(w / w.sum(), data[[u[0] for u in use]], axes=1)
-    cal = months % 12
-    yrs = months // 12
-    base = (yrs >= 1991) & (yrs <= 2020)
-    norm_m = {c: np.nanmean(data[base & (cal == c)], axis=0) for c in set(cal[[u[0] for u in use]])}
-    normal = sum(wi * norm_m[cal[u[0]]] for wi, u in zip(w / w.sum(), use))
-    last = pd.Timestamp(year=int(months.max() // 12), month=int(months.max() % 12) + 1, day=1) + pd.offsets.MonthEnd(0)
-    return g["lat"].astype(float), g["lon"].astype(float), mean, normal, int(w.sum()), last
+    w = key.to_numpy(float) / key.sum()
+    first = int(months.min() // 12)
+    years, rows = [], []
+    for y in range(first, start.year + 1):
+        ks = key.index.to_numpy() - 12 * (start.year - y)
+        if all(m in have for m in ks):
+            years.append(y)
+            rows.append([have[m] for m in ks])
+    rows = np.array(rows)
+    data = g["data"]
+    V = np.zeros((len(years),) + data.shape[1:], dtype=float)
+    for j in range(rows.shape[1]):                     # month by month, to keep memory small
+        V += w[j] * R.unpack(data[rows[:, j]], var)
+    return g["lat"].astype(float), g["lon"].astype(float), np.array(years), V, int(key.sum())
+
+
+def _detrend(years, V):
+    """Residuals from a straight-line fit over the years at every point."""
+    t = years.astype(float) - years.mean()
+    b = np.tensordot(t, V - V.mean(axis=0), axes=1) / (t @ t)
+    return V - V.mean(axis=0) - t[:, None, None] * b
+
+
+def _shade(mode, years, X, from_normal):
+    """The target year's (last row) value of X in the chosen shading.
+    from_normal: X is a raw value (anomaly = minus the 1991-2020 mean) rather than already an anomaly."""
+    base = (years >= BASE[0]) & (years <= BASE[1])
+    if base.sum() < 20:
+        base = np.ones(len(years), bool)
+    x = X[-1]
+    if mode == "Percentile":
+        others = X[:-1]
+        below = (others < x).sum(axis=0)
+        eq = (others == x).sum(axis=0)
+        n = len(X)
+        p = 100 * (below + 0.5 * eq + 0.5) / n
+        p = np.where(below == n - 1, 101.0, p)        # above every other year: record high
+        return np.where(below + eq == 0, -1.0, p)     # below every other year: record low
+    a = x - X[base].mean(axis=0) if from_normal else x
+    if mode == "Normalized anomaly":
+        sd = X[base].std(axis=0, ddof=1)
+        return a / np.where(sd > 0, sd, np.nan)
+    return a
 
 
 def _era5_maps(start, end, label, phone):
@@ -374,20 +429,31 @@ def _era5_maps(start, end, label, phone):
     m1, m2 = st.columns([1, 1.4]) if not phone else (st.container(), st.container())
     with m1:
         var = st.selectbox("Show", list(R.VARS), format_func=lambda v: R.VARS[v]["name"], key="ps_map_var")
+    s1, s2 = st.columns([1.6, 1]) if not phone else (st.container(), st.container())
+    with s1:
+        mode = st.radio("Shading", SHADING, horizontal=True, key="ps_shade",
+                        help="Anomaly: difference from the 1991-2020 average. Normalized: that difference in "
+                             "standard deviations of the same period across 1991-2020, so places with very "
+                             "different variability compare fairly. Percentile: where the period ranks among the "
+                             "same days in every year since 1940 (darkest ends: a record).")
+    with s2:
+        detrend = st.checkbox("Remove trend", key="ps_detrend",
+                              help="Measure against each point's long-term straight-line trend instead of the "
+                                   "1991-2020 average, so warming does not push recent years to the top.")
     unit, conv = records_mode.DISPLAY[var]
     style = MAP_STYLE[var]
     if var == "z500":
         with m2:
             st.caption("500 mb maps use the app's ERA5 archive (2.5°, 12 UTC daily, 1940 on) over the North "
                        "Pacific, like the other modes.")
-        got = _z500_period(start, end)
+        got = _z500_years(start, end)
         if got is None:
             st.info("The 500 hPa archive has no days in this period.")
             return
-        lat, lon, a, z, n, last = got
-        anom, mean, src = conv(a), conv(z), f"ERA5 12 UTC, {n} days"
-        note = ""
-        a_lab = f"500 mb height anomaly vs 1991-2020 ({unit})"
+        lat, lon, years, plain, detr, z, n = got
+        X, from_normal = (detr, False) if detrend else (plain, True)
+        mean = conv(z)
+        src, note = f"ERA5 12 UTC, {n} days", ""
     else:
         views = [v for v in R.VIEWS if var in R.GRIDS[R.VIEWS[v][4]]["vars"]]
         with m2:
@@ -396,7 +462,7 @@ def _era5_maps(start, end, label, phone):
                                 key=f"ps_map_view_{var}")
         la0, la1, lo0, lo1, grid = R.VIEWS[view]
         try:
-            got = _grid_period(var, grid, start, end)
+            got = _grid_years(var, grid, start, end)
         except Exception as exc:  # noqa: BLE001
             sub = R.GRIDS[grid]["subdir"]
             st.info(f"The ERA5 monthly averages for this map are not in the bucket yet ({type(exc).__name__}). "
@@ -407,30 +473,50 @@ def _era5_maps(start, end, label, phone):
         if got is None:
             st.info("The ERA5 monthly averages have no months in this period.")
             return
-        glat, glon, mean_r, normal_r, n, last = got
+        glat, glon, years, V, n = got
         iy = np.nonzero((glat >= la0 - 1e-6) & (glat <= la1 + 1e-6))[0]
         ix = np.nonzero((glon >= lo0 - 1e-6) & (glon <= lo1 + 1e-6))[0]
         lat, lon = glat[iy], glon[ix]
-        mean = conv(mean_r[np.ix_(iy, ix)])
-        anom = mean - conv(normal_r[np.ix_(iy, ix)])
+        V = V[:, iy][:, :, ix]
+        mean = conv(V[-1])
+        X, from_normal = (_detrend(years, V), False) if detrend else (V, True)
         whole = start.day == 1 and end == end + pd.offsets.MonthEnd(0)
         src = "ERA5 monthly averages"
         note = "" if whole else " Partial months use their whole-month average."
-        a_lab = f"{R.VARS[var]['name']} anomaly vs 1991-2020 ({unit})"
-    lv = _levels(anom)
+    if len(years) < 30:
+        st.info("Too few years with this period in the data to compare against.")
+        return
+    field = _shade(mode, years, X, from_normal)
+    vname = R.VARS[var]["name"] if var != "z500" else "500 mb height"
+    vs = "the trend" if detrend else "1991-2020"
+    if mode == "Anomaly":
+        field = conv(field) - conv(np.zeros_like(field))  # unit change without any offset
+        lv, ts = _levels(field), 2
+        a_lab = f"{vname} anomaly vs {vs} ({unit})"
+        what = "anomaly"
+    elif mode == "Normalized anomaly":
+        lv, ts = SIGMA_LEVELS, 2
+        a_lab = f"{vname} anomaly vs {vs} (standard deviations)"
+        what = "normalized anomaly"
+    else:
+        lv, ts = PCT_LEVELS, 1
+        a_lab = f"{vname} percentile, {int(years[0])}-{int(years[-1])}{' (detrended)' if detrend else ''}"
+        what = f"percentile among {len(years)} years; end triangles: record low / record high"
+    footer = f"Shading: {what}. Lines: period average ({unit}).{note}"
 
     @st.cache_data(show_spinner="Drawing the map...", max_entries=16)
-    def _png(var, lat, lon, anom, mean, title, right, a_lab, lv, note):
+    def _png(var, lat, lon, field, mean, title, right, a_lab, lv, ts, footer):
         import scenario_map
-        return scenario_map.panels_png([dict(title=title, right=right, anom=anom, z=mean)], lat, lon, ncols=1,
-                                       colorbar_label=a_lab, footer=f"Shading: anomaly. Lines: period average ({unit}).{note}",
-                                       levels=lv, scale=1.0, line_levels=style["lines"], line_fmt=style["fmt"],
-                                       cmap_name=style["cmap"], tick_step=2)
+        return scenario_map.panels_png([dict(title=title, right=right, anom=field, z=mean)], lat, lon, ncols=1,
+                                       colorbar_label=a_lab, footer=footer, levels=lv, scale=1.0,
+                                       line_levels=style["lines"], line_fmt=style["fmt"],
+                                       cmap_name=style["cmap"], tick_step=ts)
 
-    png = _png(var, lat, lon, anom, mean, f"{R.VARS[var]['name']}, {label}", src, a_lab, lv, note)
+    png = _png(var, lat, lon, field, mean, f"{vname}, {label}", src, a_lab, lv, ts, footer)
     if phone:
         st.image(png, use_container_width=True)
     else:
         st.image(png, width=filled_map.DESKTOP_WIDTH + 120)
-    table_image.download_button(st, "Save map (PNG)", data=png, file_name=f"era5_{var}_{start:%Y%m%d}_{end:%Y%m%d}.png",
+    table_image.download_button(st, "Save map (PNG)", data=png,
+                                file_name=f"era5_{var}_{mode.split()[0].lower()}_{start:%Y%m%d}_{end:%Y%m%d}.png",
                                 mime="image/png", key="ps_era5_png")

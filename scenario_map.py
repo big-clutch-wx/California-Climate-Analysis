@@ -49,7 +49,9 @@ def _colormap(levels=LEVELS, name="RdBu_r"):
     n = len(levels) - 1
     cols = [base(0.04 + 0.92 * (i + 0.5) / n) for i in range(n)]
     mid = n // 2
-    cols[mid] = (1, 1, 1, 1)                  # the (-3, 3) band stays white
+    cols[mid] = (1, 1, 1, 1)                  # the band around zero stays white
+    if n % 2 == 0 and np.isclose(levels[mid], 0):
+        cols[mid - 1] = (1, 1, 1, 1)          # zero is an edge: whiten the bins on both sides of it
     cmap = ListedColormap(cols)
     cmap.set_under("#4a2d6b")
     cmap.set_over("#6b1d4f")
