@@ -95,6 +95,13 @@ def show_ec46(phone):
         st.info("This EC46 map has not been fetched yet; the job fetches one map per run.")
         return
     weeks = [str(w) for w in d[f"{piece}_weeks"]]
+    first = d["msl_pressure_msl_anomaly"] if piece == "msl" else d["precip_precipitation_anomaly"]
+    have = [k for k in range(len(weeks)) if np.isfinite(first[k]).any()]     # weeks past day 46 are empty
+    if not have:
+        st.info("No EC46 weeks with data yet.")
+        return
+    weeks = [weeks[k] for k in have]
+    d = {**d, **{k: v[have] for k, v in d.items() if k.startswith(piece + "_") and v.ndim == 3}}
     lat, lon = d[f"{piece}_lat"].astype(float), d[f"{piece}_lon"].astype(float)
     if piece == "precip":
         with c2:
