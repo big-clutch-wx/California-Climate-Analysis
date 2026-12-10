@@ -29,8 +29,9 @@ PCT_SCALES = [   # (up to this many days, edges)
 
 def pct_levels(values, days=None, q=95):
     """The % of normal scale for a period of `days` days, widened (toward the short-period scales) when
-    more than the outer 5% of stations on either side fall off its ends. Without `days`, the finest
-    scale that holds the stations."""
+    more than the outer 5% of stations on either side fall off its ends. Without `days` (averages over
+    many periods, like the composites in Oscillations and Seasonal analogs), the finest scale that holds
+    the middle 90% of the stations."""
     v = np.asarray(values, float)
     v = v[np.isfinite(v)]
     if not len(v):
@@ -237,6 +238,27 @@ def value_at(lat, lon, grid, la, lo):
     return float(np.nanmean(win)) if np.isfinite(win).any() else np.nan
 
 
+def _fit_subtitle(fig, subtitle, max_lines=2):
+    """Place the grey subtitle under the title, wrapping long lines (and shrinking the font, then cutting
+    the end with an ellipsis) so it never runs off the image or into the map."""
+    import textwrap
+    rend = fig.canvas.get_renderer()
+    room = fig.get_window_extent(rend).width * 0.96
+    for size in (9, 8.5, 8):
+        probe = max(subtitle.split("\n"), key=len)
+        t = fig.text(0.02, 0.928, probe, fontsize=size)
+        per_char = t.get_window_extent(rend).width / max(1, len(probe))
+        t.remove()
+        width = max(20, int(room / per_char))
+        lines = [w for part in subtitle.split("\n") for w in (textwrap.wrap(part, width) or [""])]
+        if len(lines) <= max_lines:
+            break
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1][: max(0, width - 1)].rstrip(" ·,+") + "…"
+    fig.text(0.02, 0.928, "\n".join(lines), fontsize=size, color="#4a5568", va="top", ha="left")
+
+
 def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, footer="", show_stations=False,
            highlight=(), days=None):
     """PNG bytes of the filled map."""
@@ -337,7 +359,7 @@ def render(slat, slon, values, title, subtitle="", kind="pct", phone=False, foot
 
     fig.text(0.02, 0.975, title, fontsize=15 if not phone else 13, fontweight="bold", va="top", ha="left")
     if subtitle:
-        fig.text(0.02, 0.928, subtitle, fontsize=9, color="#4a5568", va="top", ha="left")
+        _fit_subtitle(fig, subtitle)
     fig.text(0.99, 0.006, footer or "Interpolated from ACIS station reports · caclimateanalysis.streamlit.app",
              fontsize=6.8, color="#718096", ha="right", va="bottom")
     buf = io.BytesIO()

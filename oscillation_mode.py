@@ -558,6 +558,30 @@ def _station_pct(day_weights, years):
     return station_map.station_pct_for_days(day_weights, years)
 
 
+SHORT_NAME = {"mjo": "MJO", "enso": "", "enso3": "", "soi": "SOI", "qbo": "QBO", "qbop": "QBO", "ao": "AO",
+              "nao": "NAO", "pna": "PNA", "epo": "EPO", "wcr": "WC ridge", "goa": "GOA hts", "aleu": "Aleutian hts",
+              "wpo": "WPO", "eamt": "EAMT", "eaj": "EA jet", "npj": "Pac jet ext", "jlat": "Pac jet lat", "pdo": "PDO"}
+SHORT_CAT = {"Negative": "−", "Positive": "+", "Neutral": "neutral", "Weak (amp < min)": "weak",
+             "La Niña (strong, ONI ≤ -1)": "strong La Niña", "La Niña (weak)": "weak La Niña",
+             "El Niño (weak)": "weak El Niño", "El Niño (strong, ONI ≥ 1)": "strong El Niño",
+             "La Niña (ONI ≤ -0.5)": "La Niña", "El Niño (ONI ≥ 0.5)": "El Niño", "Easterly": "E", "Westerly": "W",
+             "Westerly, strengthening": "W strengthening", "Westerly, weakening": "W weakening",
+             "Easterly, strengthening": "E strengthening", "Easterly, weakening": "E weakening"}
+
+
+def _short_cond(c):
+    """'EAMT+', 'strong El Niño', 'MJO ph 4/5' for map subtitles (the full names run off the image)."""
+    cats = [SHORT_CAT.get(x, x.replace("Phase ", "")) for x in c["cats"]]
+    if c["key"] == "mjo":
+        ph = [x for x in cats if x != "weak"]
+        cats = (["weak"] if len(ph) < len(cats) else []) + (["ph " + "/".join(ph)] if ph else [])
+    if c["key"] in ("enso", "enso3") and "neutral" in cats:
+        cats = ["ENSO neutral" if x == "neutral" else x for x in cats]
+    name = SHORT_NAME.get(c["key"], osc.REGISTRY[c["key"]].name)
+    sep = "" if all(x in ("+", "−") for x in cats) else " "
+    return f"{name}{sep}{'/'.join(cats)}".strip()
+
+
 def _ca_precip_map(out, mask, n_episodes, conds, lag, window, months, years, phone):
     """% of normal at each station over the outcome windows after the matching days, as a filled map."""
     import filled_map
@@ -579,12 +603,12 @@ def _ca_precip_map(out, mask, n_episodes, conds, lag, window, months, years, pho
         st.caption("No station has enough reports on those days.")
         return
     df = station_map.with_locations(res, _station_meta())
-    what = " + ".join(f"{osc.REGISTRY[c['key']].name} {'/'.join(c['cats'])}" for c in conds)
+    what = ", ".join(_short_cond(c) for c in conds)
     when = f"{window}-day totals starting {lag} day{'s' if lag != 1 else ''} after each day"
     mon = ", ".join(months) if months and len(months) < 12 else "all months"
     filled_map.show(st, df["lat"], df["lon"], df["value"], "Precipitation after matching days vs normal",
-                    f"{what} · {when} · {mon}, {years[0]}-{years[1]} · {len(days):,} days, {n_episodes} episodes",
-                    kind="pct", phone=phone, key="osc_filled_png", days=window, file_name="oscillation_precip_map.png")
+                    f"{what}\n{when} · {mon}, {years[0]}-{years[1]} · {len(days):,} days, {n_episodes} episodes",
+                    kind="pct", phone=phone, key="osc_filled_png", file_name="oscillation_precip_map.png")
     st.caption(f"{len(df):,} stations that reported on at least half of those days. Normal is each station's "
                f"average daily precipitation for the calendar month over {years[0]}-{years[1]}, so a station's % "
                f"can differ slightly from the regional figure above, which uses a smooth seasonal curve. With few "
