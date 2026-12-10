@@ -3128,7 +3128,7 @@ elif analysis_mode == "Analog Search and Scenarios":
         return _m
 
     # ---- the archive ---------------------------------------------------
-    @st.cache_resource(show_spinner="Loading the ERA5 500 hPa archive...")
+    @st.cache_resource(ttl=12 * 3600, show_spinner="Loading the ERA5 500 hPa archive...")
     def cached_analog_prep(stride, detrend):
         arch, where = analogs.load_archive()
         return analogs.prepare(arch, stride=stride, detrend=detrend), where

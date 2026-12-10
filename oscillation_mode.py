@@ -545,7 +545,7 @@ def _steps_table(steps):
 
 
 
-@st.cache_resource(show_spinner="Loading the ERA5 500 hPa archive...")
+@st.cache_resource(ttl=12 * 3600, show_spinner="Loading the ERA5 500 hPa archive...")
 def _z500_prep():
     import analogs
     arch, _ = analogs.load_archive()

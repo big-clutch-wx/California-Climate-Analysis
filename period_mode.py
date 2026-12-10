@@ -323,7 +323,7 @@ def _monthly_grid(var, grid):
         return {k: z[k] for k in z.files}
 
 
-@st.cache_resource(show_spinner="Loading the 500 hPa archive...")
+@st.cache_resource(ttl=12 * 3600, show_spinner="Loading the 500 hPa archive...")
 def _z500():
     import oscillation_mode
     return oscillation_mode._z500_prep()

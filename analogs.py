@@ -65,14 +65,16 @@ DOMAINS = {
 # ---------------------------------------------------------------------------
 
 def archive_candidates():
-    """Places to look for the archive, in order: env var, working dir, app dir, URL."""
+    """Places to look for the archive, in order: env var, the bucket (the copy kept up to date), then a
+    local file in the working or app folder (offline use). A copy committed with the app goes stale,
+    so it only counts when the bucket cannot be reached."""
     out = []
     env = os.environ.get("ACIS_Z500_ARCHIVE")
     if env:
         out.append(env)
+    out.append(ARCHIVE_URL)
     out.append(str(Path.cwd() / ARCHIVE_NAME))
     out.append(str(APP_DIR / ARCHIVE_NAME))
-    out.append(ARCHIVE_URL)
     return out
 
 
