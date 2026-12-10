@@ -350,25 +350,36 @@ def period_by_year(start, end, data_dir=".", first_year=None):
     return g[cols] if len(g) else pd.DataFrame(columns=cols)
 
 
-def rank_years(by_year, ids, ndays, max_missing, min_years=10, min_share=0.2):
-    """Rank the years for the stations in `ids`.
+def rank_years(by_year, ids, ndays, max_missing, normals=None, min_years=10, min_share=0.2):
+    """Rank the years for the stations in `ids`, on the same footing as the period's % of normal.
 
-    A station counts in a year when it reported all but `max_missing` days. Its average is its mean
-    total over the years it counted (it needs `min_years` of them). A year's index is the counted
-    stations' total over their averages, in % (like % of normal, so a changing network does not tilt
-    it). Years with fewer than `min_share` of the typical station count (median since 1991) are
-    left out. Returns year, pct, stations, wet_rank (1 = wettest), dry_rank, sorted by year."""
+    A station counts in a year when it reported all but `max_missing` days. Its yardstick is its
+    1991-2020 normal for these days (`normals`: station_id -> inches over the whole period, as in
+    station_period's normal_full; stations without one are left out, as in the headline % of normal).
+    Without `normals`, each station's mean over the years it counted (it needs `min_years`) is used.
+    As in the headline figure, the yardstick is
+    scaled to the days the station reported, and a year's value is its stations' total over their
+    yardsticks, in %. Years with fewer than `min_share` of the typical station count (median since
+    1991, at least 3) are left out. Returns year, pct, stations, wet_rank (1 = wettest), dry_rank."""
+    cols = ["year", "pct", "stations", "wet_rank", "dry_rank"]
     d = by_year[by_year["station_id"].isin(set(ids)) & (by_year["reported"] >= ndays - max_missing)]
     if d.empty:
-        return pd.DataFrame(columns=["year", "pct", "stations", "wet_rank", "dry_rank"])
+        return pd.DataFrame(columns=cols)
     st_ = d.groupby("station_id")["total"].agg(["mean", "size"])
-    st_ = st_[(st_["size"] >= min_years) & (st_["mean"] > 0.005)]
-    d = d.join(st_["mean"].rename("avg"), on="station_id", how="inner")
-    y = d.groupby("year").agg(total=("total", "sum"), avg=("avg", "sum"), stations=("station_id", "size"))
+    own = st_.loc[st_["size"] >= min_years, "mean"] * ndays / d.groupby("station_id")["reported"].mean()
+    base = own.copy()
+    if normals is not None:                  # same stations and yardstick as the headline % of normal
+        base = pd.Series(normals, dtype=float).dropna()
+    base = base[base > 0.005]
+    d = d.join(base.rename("norm"), on="station_id", how="inner")
+    d["expect"] = d["norm"] * d["reported"] / ndays
+    y = d.groupby("year").agg(total=("total", "sum"), expect=("expect", "sum"), stations=("station_id", "size"))
+    if y.empty:
+        return pd.DataFrame(columns=cols)
     recent = y.loc[y.index >= 1991, "stations"]
     need = max(3, int(min_share * (recent.median() if len(recent) else y["stations"].median())))
     y = y[y["stations"] >= need]
-    y["pct"] = 100 * y["total"] / y["avg"]
+    y["pct"] = 100 * y["total"] / y["expect"]
     y["wet_rank"] = y["pct"].rank(ascending=False, method="min").astype(int)
     y["dry_rank"] = y["pct"].rank(ascending=True, method="min").astype(int)
-    return y.reset_index()[["year", "pct", "stations", "wet_rank", "dry_rank"]]
+    return y.reset_index()[cols]

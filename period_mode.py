@@ -165,7 +165,9 @@ def render(station_scope, meta, data_dir, refresh_button, selected_regions, phon
     ranks = None
     if ndays <= 366:
         try:
-            ranks = station_map.rank_years(_by_year(start, end, str(data_dir)), ids, ndays, max_missing)
+            normals = _period(start, end, str(data_dir)).set_index("station_id")["normal_full"]
+            ranks = station_map.rank_years(_by_year(start, end, str(data_dir)), ids, ndays, max_missing,
+                                           normals=normals)
         except Exception as exc:  # noqa: BLE001
             st.caption(f"Could not rank the years ({type(exc).__name__}).")
     if ranks is not None and (ranks["year"] == start.year).any():
@@ -176,26 +178,29 @@ def render(station_scope, meta, data_dir, refresh_button, selected_regions, phon
         rank_txt = f"{side} of {n_y} since {int(ranks['year'].min())}"
         r1, r2, r3 = st.columns(3)
         r1.metric("Rank", f"{_ordinal(wet) if wet <= dry else _ordinal(dry)} {'wettest' if wet <= dry else 'driest'}",
-                  help="Among the same calendar days in every year with enough stations. Each year's value is "
-                       "its stations' total over their own long-term averages, so a changing network does not tilt it.")
-        r2.metric("Years ranked", f"{n_y}", help=f"{int(ranks['year'].min())} on" + (" (same days each year)" if partial else ""))
+                  help="Among the same calendar days in every year with enough stations. Each year is scored like the "
+                       "% of normal above: its stations' total over their 1991-2020 normals for these days, using the "
+                       "stations that have a normal, so a changing network does not tilt it.")
+        r2.metric("Years ranked", f"{n_y}", help=f"{int(ranks['year'].min())} on" + (" (same days each year)" if partial else "")
+                  + ". A year counts when enough stations reported it in full (at most the missing days set above): "
+                  "at least a fifth of the usual number since 1991, and never fewer than 3.")
         r3.metric("Wettest year", _year_label(start, end, wy=label.startswith('Water year'), year=int(ranks.loc[ranks['pct'].idxmax(), 'year'])),
-                  f"{ranks['pct'].max():.0f}% of average", delta_color="off")
+                  f"{ranks['pct'].max():.0f}% of normal", delta_color="off")
         with st.expander(f"Every year, {label.split(' (')[0]}{' (same days)' if partial else ''}"):
             import plotly.graph_objects as go
             colors = ["#d97706" if y == start.year else "#3b82f6" for y in ranks["year"]]
             fig = go.Figure(go.Bar(x=ranks["year"], y=ranks["pct"], marker_color=colors,
                                    customdata=np.c_[ranks["wet_rank"], ranks["stations"]],
-                                   hovertemplate="%{x}: %{y:.0f}% of average<br>#%{customdata[0]} wettest, "
+                                   hovertemplate="%{x}: %{y:.0f}% of normal<br>#%{customdata[0]} wettest, "
                                                  "%{customdata[1]} stations<extra></extra>"))
             fig.add_hline(y=100, line_color="#888", line_width=1)
-            fig.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="% of average",
+            fig.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="% of normal",
                               showlegend=False)
             st.plotly_chart(fig, use_container_width=True, key="ps_rank_chart")
             tab = ranks.sort_values("wet_rank").assign(
                 Period=lambda t: [_year_label(start, end, int(y), label.startswith('Water year')) for y in t["year"]])
-            tab = tab.rename(columns={"wet_rank": "Wettest rank", "pct": "% of average", "stations": "Stations"})
-            table_image.show_table(st, tab[["Wettest rank", "Period", "% of average", "Stations"]].round({"% of average": 0}),
+            tab = tab.rename(columns={"wet_rank": "Wettest rank", "pct": "% of normal", "stations": "Stations"})
+            table_image.show_table(st, tab[["Wettest rank", "Period", "% of normal", "Stations"]].round({"% of normal": 0}),
                                    use_container_width=True, hide_index=True, title=f"{scope}: {label}, every year")
     elif ndays > 366:
         st.caption("Rankings are for periods of a year or less.")
