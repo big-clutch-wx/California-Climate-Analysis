@@ -332,14 +332,14 @@ def main():
     print(f"grid {args.grid}: {len(GRID['lat'])} x {len(GRID['lon'])} points, {', '.join(GRID['vars'])}")
 
     if args.monthly_grids:
-        write_monthly_grids(cache, out_dir, args.start, args.end)
+        write_monthly_grids(cache, out_dir, 1900, 9999)
         print(f"Upload with:\n  gcloud storage cp {out_dir / 'monthly'}/*.npz {upload}monthly/")
         return
 
     if args.region_series:
         if args.grid != "fine":
             raise SystemExit("The region series uses the fine grid.")
-        write_region_series(cache, out_dir, args.start, args.end)
+        write_region_series(cache, out_dir, 1900, 9999)
         print(f"Upload with:\n  gcloud storage cp {out_dir / 'region_series.npz'} gs://cawn2/records/era5/")
         return
 
@@ -414,8 +414,9 @@ def main():
         print("Years cached. When every window has finished, run: python build_records_era5.py "
               f"{'--grid ' + args.grid + ' ' if args.grid != 'fine' else ''}--stats-only")
         return
-    files = sorted(f for f in cache.glob("rec_*.npz") if ".partial" not in f.name
-                   and args.start <= int(f.stem.split("_")[1]) <= args.end)
+    # Records always come from every cached year: --start/--end only choose which years to download
+    # (an update run with --start 2026 must not leave records built from 2026 alone).
+    files = sorted(f for f in cache.glob("rec_*.npz") if ".partial" not in f.name)
     if not files:
         raise SystemExit("No cached years to build records from.")
     years = (int(files[0].stem.split("_")[1]), int(files[-1].stem.split("_")[1]))
@@ -433,7 +434,7 @@ def main():
         write_stats(out_dir, key, res, years, len(times))
         print(f"  {key}: {len(times)} times, done in {time.time() - t0:.0f} s")
     if args.grid == "fine":
-        write_region_series(cache, out_dir, args.start, args.end)
+        write_region_series(cache, out_dir, 1900, 9999)
     print(f"Wrote {out_dir}/*.npz. Upload with:\n  gcloud storage cp {out_dir}/*.npz {upload}")
 
 
