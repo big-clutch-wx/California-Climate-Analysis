@@ -258,6 +258,18 @@ def with_locations(df, meta):
     return df.join(m, on="station_id", how="inner")
 
 
+def normal_daily_rates(monthly, normal=(1991, 2020), min_normal_months=15):
+    """Each station's normal daily precipitation (in/day) per calendar month, Series indexed by
+    (station_id, m): its total over the normal years' nearly complete months (at most 3 missing days)
+    divided by their reporting days, from at least `min_normal_months` such months."""
+    dim = np.array([0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
+    mo = monthly[(monthly["y"] >= normal[0]) & (monthly["y"] <= normal[1])]
+    mo = mo[mo["n"] >= dim[mo["m"].to_numpy()] - 3]
+    clim = mo.groupby(["station_id", "m"]).agg(t=("total", "sum"), n=("n", "sum"), k=("total", "size"))
+    clim = clim[clim["k"] >= min_normal_months]
+    return (clim["t"] / clim["n"]).rename("daily")
+
+
 def station_period(start, end, monthly, data_dir=".", normal=(1991, 2020), min_normal_months=15):
     """Every station's precipitation over [start, end] with its normal.
 
@@ -289,12 +301,7 @@ def station_period(start, end, monthly, data_dir=".", normal=(1991, 2020), min_n
         con.close()
     if g.empty:
         return pd.DataFrame(columns=cols)
-    dim = np.array([0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
-    mo = monthly[(monthly["y"] >= normal[0]) & (monthly["y"] <= normal[1])]
-    mo = mo[mo["n"] >= dim[mo["m"].to_numpy()] - 3]
-    clim = mo.groupby(["station_id", "m"]).agg(t=("total", "sum"), n=("n", "sum"), k=("total", "size"))
-    clim = clim[clim["k"] >= min_normal_months]
-    clim = (clim["t"] / clim["n"]).rename("daily")
+    clim = normal_daily_rates(monthly, normal, min_normal_months)
     days_in = pd.Series(pd.date_range(start, end, freq="D").month).value_counts()   # days per calendar month
     g = g.join(clim, on=["station_id", "m"])
     g["norm_rep"] = g["n"] * g["daily"]
@@ -311,12 +318,12 @@ def station_period(start, end, monthly, data_dir=".", normal=(1991, 2020), min_n
 
 def period_by_year(start, end, data_dir=".", first_year=None):
     """Every station's precipitation over the same calendar days as [start, end] in every year of the
-    record: a row per station and window, with `year` = the year the window starts, total (in) and
-    reported (days with a report). Windows are [start, end] moved by whole years, earlier and later (Feb 29 becomes
+    record: a row per station, window and calendar month `m`, with `year` = the year the window starts,
+    total (in) and reported (days with a report). Windows are [start, end] moved by whole years, earlier and later (Feb 29 becomes
     Feb 28). Meant for periods of at most a year, so the windows do not overlap."""
     start, end = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
     files = _decade_files(pd.Timestamp(1800, 1, 1), pd.Timestamp(2200, 1, 1), data_dir)
-    cols = ["station_id", "year", "total", "reported"]
+    cols = ["station_id", "year", "m", "total", "reported"]
     if not files:
         return pd.DataFrame(columns=cols)
     if first_year is None:
@@ -337,10 +344,11 @@ def period_by_year(start, end, data_dir=".", first_year=None):
             FROM read_parquet([{flist}], union_by_name=true)
             WHERE SUBSTR(CAST(date AS VARCHAR), 1, 10) BETWEEN '{min(w[1] for w in wins)}' AND '{max(w[2] for w in wins)}'
         )
-        SELECT r.station_id, w.year, SUM(r.p) AS total, COUNT(r.p) AS reported
+        SELECT r.station_id, w.year, CAST(SUBSTR(r.d, 6, 2) AS INTEGER) AS m,
+               SUM(r.p) AS total, COUNT(r.p) AS reported
         FROM r JOIN w ON r.d >= w.s AND r.d <= w.e
         WHERE r.p IS NOT NULL AND r.p >= 0 AND r.p < 25
-        GROUP BY 1, 2
+        GROUP BY 1, 2, 3
     """
     con = duckdb.connect()
     try:
@@ -350,35 +358,70 @@ def period_by_year(start, end, data_dir=".", first_year=None):
     return g[cols] if len(g) else pd.DataFrame(columns=cols)
 
 
-def rank_years(by_year, ids, ndays, max_missing, normals=None, min_years=10, min_share=0.2):
-    """Rank the years for the stations in `ids`, on the same footing as the period's % of normal.
+def rank_years(by_month, ids, start, end, max_missing, rates=None, min_years=10, min_stations=3,
+               min_coverage=0.8):
+    """Rank the years for the stations in `ids`, scored like the period's headline % of normal.
 
-    A station counts in a year when it reported all but `max_missing` days. Its yardstick is its
-    1991-2020 normal for these days (`normals`: station_id -> inches over the whole period, as in
-    station_period's normal_full; stations without one are left out, as in the headline % of normal).
-    Without `normals`, each station's mean over the years it counted (it needs `min_years`) is used.
-    As in the headline figure, the yardstick is
-    scaled to the days the station reported, and a year's value is its stations' total over their
-    yardsticks, in %. Years with fewer than `min_share` of the typical station count (median since
-    1991, at least 3) are left out. Returns year, pct, stations, wet_rank (1 = wettest), dry_rank."""
+    by_month: period_by_year() rows (station, year, calendar month, total, reported).
+    Yardstick: each station's normal daily rate per calendar month (`rates`, from normal_daily_rates),
+    summed over the days it reported, exactly as the headline does. A station without a 1991-2020
+    normal (mostly early ones that closed before 1991) uses its own all-years daily rate per month,
+    scaled by the typical normal / own-rate ratio of the stations that have both.
+    The selected year (start's) counts the stations with a normal and at most `max_missing` missing
+    days, so it matches the headline. Other years count any station whose reported days cover at
+    least `min_coverage` of its normal precipitation for the period (old records are gappy; a missed
+    dry month barely matters, a missed January does). Years with fewer than `min_stations` are left
+    out. Returns year, pct, stations, wet_rank (1 = wettest), dry_rank."""
     cols = ["year", "pct", "stations", "wet_rank", "dry_rank"]
-    d = by_year[by_year["station_id"].isin(set(ids)) & (by_year["reported"] >= ndays - max_missing)]
-    if d.empty:
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    target = start.year
+    ndays = int((end - start).days) + 1
+    days_m = pd.Series(pd.date_range(start, end, freq="D").month).value_counts().rename("days")
+    a = by_month[by_month["station_id"].isin(set(ids))]
+    if a.empty:
         return pd.DataFrame(columns=cols)
-    st_ = d.groupby("station_id")["total"].agg(["mean", "size"])
-    own = st_.loc[st_["size"] >= min_years, "mean"] * ndays / d.groupby("station_id")["reported"].mean()
-    base = own.copy()
-    if normals is not None:                  # same stations and yardstick as the headline % of normal
-        base = pd.Series(normals, dtype=float).dropna()
-    base = base[base > 0.005]
-    d = d.join(base.rename("norm"), on="station_id", how="inner")
-    d["expect"] = d["norm"] * d["reported"] / ndays
-    y = d.groupby("year").agg(total=("total", "sum"), expect=("expect", "sum"), stations=("station_id", "size"))
+    a = a.join(days_m, on="m")
+    # each station's own daily rate per month, from months it mostly reported, in enough years
+    good = a[a["reported"] >= 0.8 * a["days"]]
+    own = good.groupby(["station_id", "m"]).agg(t=("total", "sum"), n=("reported", "sum"), k=("year", "nunique"))
+    own = own[own["k"] >= min_years]
+    own = (own["t"] / own["n"]).rename("own")
+    months = list(days_m.index)
+    full_months = own.groupby(level=0).size()
+    own = own[own.index.get_level_values(0).isin(full_months[full_months == len(months)].index)]
+    rate = pd.Series(dtype=float, name="rate")
+    with_normal = set()
+    if rates is not None:
+        r = rates[rates.index.get_level_values(1).isin(months)]
+        cnt = r.groupby(level=0).size()
+        r = r[r.index.get_level_values(0).isin(cnt[cnt == len(months)].index)]
+        with_normal = set(r.index.get_level_values(0))
+        norm_full = (r * days_m.reindex(r.index.get_level_values(1)).to_numpy()).groupby(level=0).sum()
+        own_full = (own * days_m.reindex(own.index.get_level_values(1)).to_numpy()).groupby(level=0).sum()
+        both = norm_full.index.intersection(own_full.index)
+        ratio = float(np.median(norm_full[both] / own_full[both])) if len(both) >= 3 else np.nan
+        extra = own[~own.index.get_level_values(0).isin(with_normal)] * ratio if np.isfinite(ratio) else own.iloc[:0]
+        rate = pd.concat([r.rename("rate"), extra.rename("rate")])
+    else:
+        rate = own.rename("rate")
+    a = a.join(rate, on=["station_id", "m"], how="inner")
+    a["expect"] = a["reported"] * a["rate"]
+    a["fullexp"] = a["days"] * a["rate"]
+    sy = a.groupby(["station_id", "year"]).agg(total=("total", "sum"), expect=("expect", "sum"),
+                                              reported=("reported", "sum"))
+    # the full-period normal counts every month of the window, reported or not
+    fullexp = rate.mul(days_m.reindex(rate.index.get_level_values(1)).to_numpy()).groupby(level=0).sum()
+    sy = sy.join(fullexp.rename("fullexp"), on="station_id")
+    sy = sy[sy["fullexp"] > 0.005].reset_index()
+    is_t = sy["year"] == target
+    keep_t = is_t & sy["station_id"].isin(with_normal if rates is not None else set(sy["station_id"])) \
+        & (sy["reported"] >= ndays - max_missing)
+    keep_o = ~is_t & (sy["expect"] >= min_coverage * sy["fullexp"])
+    sy = sy[keep_t | keep_o]
+    y = sy.groupby("year").agg(total=("total", "sum"), expect=("expect", "sum"), stations=("station_id", "size"))
+    y = y[(y["stations"] >= min_stations) & (y["expect"] > 0)]
     if y.empty:
         return pd.DataFrame(columns=cols)
-    recent = y.loc[y.index >= 1991, "stations"]
-    need = max(3, int(min_share * (recent.median() if len(recent) else y["stations"].median())))
-    y = y[y["stations"] >= need]
     y["pct"] = 100 * y["total"] / y["expect"]
     y["wet_rank"] = y["pct"].rank(ascending=False, method="min").astype(int)
     y["dry_rank"] = y["pct"].rank(ascending=True, method="min").astype(int)

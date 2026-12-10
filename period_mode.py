@@ -23,7 +23,8 @@ import table_image
 
 # A running app can keep an older copy of a module it imported before an update (Streamlit reloads the
 # page's own file, not always its imports). Reload any that lack what this page needs.
-for _mod, _names in ((station_map, ("station_period", "station_monthly", "latest_reported_day", "with_locations")),
+for _mod, _names in ((station_map, ("station_period", "station_monthly", "latest_reported_day", "with_locations",
+                                    "normal_daily_rates")),
                      (filled_map, ("show", "region_polygons"))):
     if not all(hasattr(_mod, n) for n in _names):
         importlib.reload(_mod)
@@ -165,9 +166,8 @@ def render(station_scope, meta, data_dir, refresh_button, selected_regions, phon
     ranks = None
     if ndays <= 366:
         try:
-            normals = _period(start, end, str(data_dir)).set_index("station_id")["normal_full"]
-            ranks = station_map.rank_years(_by_year(start, end, str(data_dir)), ids, ndays, max_missing,
-                                           normals=normals)
+            ranks = station_map.rank_years(_by_year(start, end, str(data_dir)), ids, start, end, max_missing,
+                                           rates=station_map.normal_daily_rates(_monthly(str(data_dir))))
         except Exception as exc:  # noqa: BLE001
             st.caption(f"Could not rank the years ({type(exc).__name__}).")
     if ranks is not None and (ranks["year"] == start.year).any():
@@ -182,13 +182,15 @@ def render(station_scope, meta, data_dir, refresh_button, selected_regions, phon
                        "% of normal above: its stations' total over their 1991-2020 normals for these days, using the "
                        "stations that have a normal, so a changing network does not tilt it.")
         r2.metric("Years ranked", f"{n_y}", help=f"{int(ranks['year'].min())} on" + (" (same days each year)" if partial else "")
-                  + ". A year counts when enough stations reported it in full (at most the missing days set above): "
-                  "at least a fifth of the usual number since 1991, and never fewer than 3.")
+                  + ". This period counts the stations in the % of normal above. Other years count any station "
+                  "whose reports cover at least 80% of its normal precipitation for these days, and need at "
+                  "least 3 such stations.")
         r3.metric("Wettest year", _year_label(start, end, wy=label.startswith('Water year'), year=int(ranks.loc[ranks['pct'].idxmax(), 'year'])),
                   f"{ranks['pct'].max():.0f}% of normal", delta_color="off")
         with st.expander(f"Every year, {label.split(' (')[0]}{' (same days)' if partial else ''}"):
             import plotly.graph_objects as go
-            colors = ["#d97706" if y == start.year else "#3b82f6" for y in ranks["year"]]
+            colors = ["#d97706" if y == start.year else ("#93b4e8" if n < 5 else "#3b82f6")
+                      for y, n in zip(ranks["year"], ranks["stations"])]
             fig = go.Figure(go.Bar(x=ranks["year"], y=ranks["pct"], marker_color=colors,
                                    customdata=np.c_[ranks["wet_rank"], ranks["stations"]],
                                    hovertemplate="%{x}: %{y:.0f}% of normal<br>#%{customdata[0]} wettest, "
@@ -197,6 +199,8 @@ def render(station_scope, meta, data_dir, refresh_button, selected_regions, phon
             fig.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="% of normal",
                               showlegend=False)
             st.plotly_chart(fig, use_container_width=True, key="ps_rank_chart")
+            st.caption("Lighter bars: fewer than 5 stations that year, so less certain. Missing years had fewer "
+                       "than 3 stations whose reports cover most of their normal for these days.")
             tab = ranks.sort_values("wet_rank").assign(
                 Period=lambda t: [_year_label(start, end, int(y), label.startswith('Water year')) for y in t["year"]])
             tab = tab.rename(columns={"wet_rank": "Wettest rank", "pct": "% of normal", "stations": "Stations"})
