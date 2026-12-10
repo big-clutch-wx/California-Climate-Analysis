@@ -2776,6 +2776,13 @@ elif analysis_mode == "Seasonal Forecast":
         help="0.5 degrees is about the model's own resolution and uses the least API quota.",
     )
 
+    try:
+        import longrange_maps
+        longrange_maps.show(seas_phone)
+    except Exception as exc:  # noqa: BLE001 - the maps must never break the regional forecasts
+        st.warning(f"The long-range maps failed to draw ({type(exc).__name__}: {exc}).")
+    st.subheader("Regional forecasts")
+
     seas_day_key = (pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
                     + f"|{pd.Timestamp.now(tz='UTC').hour // 6}|r{_seas_refresh}")
 

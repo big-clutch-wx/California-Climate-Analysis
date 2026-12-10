@@ -53,8 +53,12 @@ def _colormap(levels=LEVELS, name="RdBu_r"):
     if n % 2 == 0 and np.isclose(levels[mid], 0):
         cols[mid - 1] = (1, 1, 1, 1)          # zero is an edge: whiten the bins on both sides of it
     cmap = ListedColormap(cols)
-    cmap.set_under("#7b4fb8")                  # beyond the darkest blue: violet
-    cmap.set_over("#f06aa8")                   # beyond the darkest red: pink, so the two ends never look alike
+    if name == "BrBG":                         # precipitation: darker brown / darker teal past the ends
+        cmap.set_under("#3b1f05")
+        cmap.set_over("#00261f")
+    else:
+        cmap.set_under("#7b4fb8")              # beyond the darkest blue: violet
+        cmap.set_over("#f06aa8")               # beyond the darkest red: pink, so the two ends never look alike
     return cmap, BoundaryNorm(levels, cmap.N)
 
 
