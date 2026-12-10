@@ -191,10 +191,13 @@ def render(station_scope, meta, data_dir, refresh_button, selected_regions, phon
             import plotly.graph_objects as go
             colors = ["#d97706" if y == start.year else ("#93b4e8" if n < 5 else "#3b82f6")
                       for y, n in zip(ranks["year"], ranks["stations"])]
-            fig = go.Figure(go.Bar(x=ranks["year"], y=ranks["pct"], marker_color=colors,
-                                   customdata=np.c_[ranks["wet_rank"], ranks["stations"]],
-                                   hovertemplate="%{x}: %{y:.0f}% of normal<br>#%{customdata[0]} wettest, "
-                                                 "%{customdata[1]} stations<extra></extra>"))
+            # a period that crosses New Year (a water year) is plotted at the year it ends in
+            x_year = ranks["year"] + (end.year - start.year)
+            names = [_year_label(start, end, int(y), label.startswith("Water year")) for y in ranks["year"]]
+            fig = go.Figure(go.Bar(x=x_year, y=ranks["pct"], marker_color=colors,
+                                   customdata=np.c_[ranks["wet_rank"], ranks["stations"], names],
+                                   hovertemplate="%{customdata[2]}: %{y:.0f}% of normal<br>#%{customdata[0]} "
+                                                 "wettest, %{customdata[1]} stations<extra></extra>"))
             fig.add_hline(y=100, line_color="#888", line_width=1)
             fig.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="% of normal",
                               showlegend=False)
