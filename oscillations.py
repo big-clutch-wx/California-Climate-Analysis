@@ -960,13 +960,34 @@ def composite_steps(ix, out, conds, months, years, thr=0.5, mjo_min_amp=1.0,
     base_above = float((out.obs[S] > out.clim[S]).mean()) if S.any() else np.nan
     rows = [{"step": "All days in season", "days": int(S.sum()), "episodes": episodes(S),
              "pct_normal": 100.0 * _ratio(out, S), "above_normal_pct": 100 * base_above,
-             "p_value": np.nan, "chance_lo": np.nan, "chance_hi": np.nan, "mask": S}]
+             "p_value": np.nan, "chance_lo": np.nan, "chance_hi": np.nan, "prev_pct": np.nan,
+             "p_added": np.nan, "added_lo": np.nan, "added_hi": np.nan, "mask": S}]
     C = np.ones(n, dtype=bool)
     lo_shift = min(365, n // 4)
     for cond in conds:
-        C = C & condition_mask(ix, out, cond, thr, mjo_min_amp)
+        prev = C & S                                   # the row above
+        r_prev = _ratio(out, prev)
+        K = condition_mask(ix, out, cond, thr, mjo_min_amp)
+        C = C & K
         M = C & S
         r = _ratio(out, M)
+        # Added-condition test: keep the row above fixed and shift only this condition's own days,
+        # so the question is whether this condition changes things among the days already selected.
+        p_add, add_lo, add_hi = np.nan, np.nan, np.nan
+        if M.sum() >= 3 and np.isfinite(r) and r > 0 and np.isfinite(r_prev) and r_prev > 0:
+            nadd = []
+            for _ in range(n_perm):
+                sh = int(rng.integers(lo_shift, n - lo_shift))
+                mm = np.roll(K, sh) & prev
+                if mm.sum() >= 3:
+                    v = _ratio(out, mm)
+                    if np.isfinite(v) and v > 0:
+                        nadd.append(v)
+            if len(nadd) >= 50:
+                nadd = np.array(nadd)
+                obs = np.log(r / r_prev)
+                p_add = float((np.abs(np.log(nadd / r_prev)) >= abs(obs)).mean())
+                add_lo, add_hi = np.percentile(nadd, [5, 95]) * 100
         null = []
         if M.sum() >= 3 and np.isfinite(r):
             for _ in range(n_perm):
@@ -984,7 +1005,9 @@ def composite_steps(ix, out, conds, months, years, thr=0.5, mjo_min_amp=1.0,
         rows.append({"step": "+ " + label, "days": int(M.sum()), "episodes": episodes(M),
                      "pct_normal": 100 * r if np.isfinite(r) else np.nan,
                      "above_normal_pct": 100 * float((out.obs[M] > out.clim[M]).mean()) if M.any() else np.nan,
-                     "p_value": p, "chance_lo": lo, "chance_hi": hi, "mask": M})
+                     "p_value": p, "chance_lo": lo, "chance_hi": hi,
+                     "prev_pct": 100 * r_prev if np.isfinite(r_prev) else np.nan,
+                     "p_added": p_add, "added_lo": add_lo, "added_hi": add_hi, "mask": M})
     return rows
 
 

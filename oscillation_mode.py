@@ -439,7 +439,11 @@ def render(station_scope, refresh_button, phone=False):
             "not the day count, says how much evidence there is.\n"
             "- **p-value and chance range**: the condition's day mask is shifted by random "
             "offsets of a year or more and recomputed 400 times. That keeps how long the "
-            "phases last. The chance range is the 5-95% spread of those shifted results.\n"
+            "phases last. The chance range is the 5-95% spread of those shifted results. This p-value "
+            "tests the whole combination so far against 100% of normal.\n"
+            "- **p (added)** asks whether the last condition added matters on top of the row above: "
+            "only that condition's days are shifted, the row above stays as it is, and the result "
+            "is compared with the row above's % of normal.\n"
             "- **EPO, West Coast ridge, Gulf of Alaska, Aleutian heights** come from the ERA5 500 hPa archive "
             "used by Analog Search, with the trend removed; their forecasts use the same "
             "boxes on the WN2, EPS, AIFS-ENS and AIFS 500 hPa fields.\n"
@@ -479,7 +483,8 @@ def _summary_png(steps, scope, window, lag, months, years):
     sub = (f"{window}-day window starting {lag} day(s) after each matching day  |  months checked: "
            f"{', '.join(months)}  |  {years[0]}-{years[1]}")
     fig.text(0.015, 1 - 0.58 / H, sub, fontsize=8.5, color="#4a5568", ha="left", va="center")
-    head = ["Conditions", "Days", "Episodes", "% of normal", "Windows\nabove normal", "Chance range", "p-value"]
+    head = ["Conditions", "Days", "Episodes", "% of normal", "Windows\nabove normal", "Chance range", "p-value",
+            "Change vs\nrow above", "p (added)"]
     rows = []
     for i, st_ in enumerate(steps):
         lo, hi = st_["chance_lo"], st_["chance_hi"]
@@ -488,9 +493,12 @@ def _summary_png(steps, scope, window, lag, months, years):
                      "-" if not np.isfinite(st_["pct_normal"]) else f"{st_['pct_normal']:.0f}%",
                      "-" if not np.isfinite(st_["above_normal_pct"]) else f"{st_['above_normal_pct']:.0f}%",
                      "" if not np.isfinite(lo) else f"{lo:.0f}-{hi:.0f}%",
-                     "" if not np.isfinite(st_["p_value"]) else f"{st_['p_value']:.2f}"])
+                     "" if not np.isfinite(st_["p_value"]) else f"{st_['p_value']:.2f}",
+                     "" if not (np.isfinite(st_.get("prev_pct", np.nan)) and np.isfinite(st_["pct_normal"]))
+                     else f"{st_['pct_normal'] - st_['prev_pct']:+.0f}",
+                     "" if not np.isfinite(st_.get("p_added", np.nan)) else f"{st_['p_added']:.2f}"])
     tb = ax.table(cellText=rows, colLabels=head, cellLoc="center", bbox=[0, 0, 1, 1],
-                  colWidths=[0.46, 0.08, 0.08, 0.10, 0.10, 0.10, 0.08])
+                  colWidths=[0.38, 0.07, 0.07, 0.08, 0.08, 0.09, 0.07, 0.08, 0.08])
     tb.auto_set_font_size(False); tb.set_fontsize(8.5)
     for (r, c), cell in tb.get_celld().items():
         cell.set_edgecolor("#cbd2d9")
@@ -529,8 +537,14 @@ def _steps_table(steps):
     df["chance range"] = [
         "" if not np.isfinite(lo) else f"{lo:.0f}-{hi:.0f}%"
         for lo, hi in zip(df["chance_lo"], df["chance_hi"])]
+    df["change"] = [
+        "" if not (np.isfinite(a) and np.isfinite(b)) else f"{b - a:+.0f}"
+        for a, b in zip(df["prev_pct"], df["pct_normal"])]
+    df["added range"] = [
+        "" if not np.isfinite(lo) else f"{lo:.0f}-{hi:.0f}%"
+        for lo, hi in zip(df["added_lo"], df["added_hi"])]
     show = df[["step", "days", "episodes", "pct_normal", "above_normal_pct", "chance range",
-               "p_value", "note"]]
+               "p_value", "change", "added range", "p_added", "note"]]
     st.dataframe(
         show, use_container_width=True, hide_index=True,
         column_config={
@@ -540,7 +554,19 @@ def _steps_table(steps):
                 "windows above normal %", format="%.0f",
                 help="Share of matching windows wetter than normal. Compare with the "
                      "baseline row: precipitation is skewed, so it is well under 50% overall."),
-            "p_value": st.column_config.NumberColumn("p-value", format="%.2f"),
+            "p_value": st.column_config.NumberColumn(
+                "p-value", format="%.2f",
+                help="Whole combination so far against 100% of normal."),
+            "change": st.column_config.TextColumn(
+                "change vs row above", help="Points of % of normal gained or lost by adding this condition."),
+            "added range": st.column_config.TextColumn(
+                "added chance range",
+                help="5-95% spread when this condition's days are shifted at random but the row above is kept."),
+            "p_added": st.column_config.NumberColumn(
+                "p (added)", format="%.2f",
+                help="Does adding this condition change things among the days the row above already selected? "
+                     "Its own days are shifted by a year or more 400 times while the row above stays fixed; "
+                     "this is the share that moved as far from the row above's value by chance."),
         })
 
 
