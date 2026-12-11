@@ -32,8 +32,9 @@ def _load(name):
         raw = r.content
     else:
         raw = (Path(BASE) / f"{name}.npz").read_bytes()
-    with np.load(io.BytesIO(raw), allow_pickle=False) as z:
-        return {k: z[k] for k in z.files}
+    # our own bucket; an earlier job version saved the week dates as object arrays
+    with np.load(io.BytesIO(raw), allow_pickle=True) as z:
+        return {k: (z[k].astype(str) if z[k].dtype == object else z[k]) for k in z.files}
 
 
 def _levels(fields):
