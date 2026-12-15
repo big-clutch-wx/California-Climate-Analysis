@@ -2371,16 +2371,28 @@ elif analysis_mode == "Medium-Range Forecast":
     def trend_section(trend_data, models, first_day, key, history_note=None):
         """Forecast trend: each run's total over a window, run by run, for the given models
         (more than one: the blend line too)."""
-        tc1, tc2 = st.columns([3, 2])
-        n_days = tc1.slider("Total over (days)", 1, 15, 7, key=f"{key}_span")
-        window_kind = tc2.radio(
-            "Window", ["Each run's own days", "Same dates for every run"],
+        window_kind = st.radio(
+            "Window", ["Each run's own days", "Same dates for every run", "Pick dates (a storm)"],
             horizontal=True, key=f"{key}_window",
+            help="Pick dates: total only the days you choose, for example one storm, as forecast by "
+                 "every run that covers them.",
         )
         rolling = window_kind.startswith("Each")
-        span = f"Next {n_days} day{'s' if n_days > 1 else ''}"
-        window_start = first_day
-        window_end = window_start + pd.Timedelta(days=n_days - 1)
+        first_day = pd.Timestamp(first_day).normalize()
+        if window_kind.startswith("Pick"):
+            days = [first_day + pd.Timedelta(days=i) for i in range(15)]
+            d0, d1 = st.select_slider(
+                "Days to total", options=days, value=(days[0], days[2]),
+                format_func=lambda d: f"{d:%a %b} {d.day}", key=f"{key}_pick",
+            )
+            window_start, window_end = d0, d1
+            n_days = int((d1 - d0).days) + 1
+            span = f"{d0:%b} {d0.day}-{d1.day if d1.month == d0.month else d1.strftime('%b ') + str(d1.day)}"
+        else:
+            n_days = st.slider("Total over (days)", 1, 15, 7, key=f"{key}_span")
+            span = f"Next {n_days} day{'s' if n_days > 1 else ''}"
+            window_start = first_day
+            window_end = window_start + pd.Timedelta(days=n_days - 1)
         series = forecast.trend_series(trend_data, window_start, n_days, rolling=rolling, models=models)
         if all(df.empty for df in series["models"].values()):
             st.info("No saved run covers this whole window yet.")
@@ -3012,12 +3024,26 @@ elif analysis_mode == "Short-Range Forecast":
                         "one with each new run once its latest version is deployed.")
                 sr_trend = None
         if sr_trend:
-            t1, t2 = st.columns([3, 2])
-            sr_hours = t1.slider("Total over (hours)", 6, 60, 24, step=6, key="sr_trend_span")
-            sr_kind = t2.radio("Window", ["Each run's own hours", "Same hours for every run"],
-                               horizontal=True, key="sr_trend_window")
+            sr_kind = st.radio("Window", ["Each run's own hours", "Same hours for every run", "Pick hours (a storm)"],
+                               horizontal=True, key="sr_trend_window",
+                               help="Pick hours: total only the hours you choose, for example one storm, "
+                                    "as forecast by every saved run that covers them.")
             sr_rolling = sr_kind.startswith("Each")
-            sr_series = forecast.refs_trend_series(sr_trend, sr_hours, rolling=sr_rolling)
+            sr_start = None
+            if sr_kind.startswith("Pick"):
+                newest = max(pd.Timestamp(r["init"]).tz_localize(None) for r in sr_trend["runs"]["REFS"])
+                hrs = [newest + pd.Timedelta(hours=h) for h in range(0, 61, 3)]
+                pac = lambda t: pd.Timestamp(t).tz_localize("UTC").tz_convert("America/Los_Angeles")  # noqa: E731
+                h0, h1 = st.select_slider(
+                    "Hours to total (Pacific)", options=hrs, value=(hrs[0], hrs[8]),
+                    format_func=lambda t: f"{pac(t):%a %-I %p}", key="sr_trend_pick",
+                )
+                if h1 <= h0:
+                    h1 = h0 + pd.Timedelta(hours=3)
+                sr_start, sr_hours = h0, int((h1 - h0) / pd.Timedelta(hours=1))
+            else:
+                sr_hours = st.slider("Total over (hours)", 6, 60, 24, step=6, key="sr_trend_span")
+            sr_series = forecast.refs_trend_series(sr_trend, sr_hours, rolling=sr_rolling, start=sr_start)
             df_t = sr_series["models"]["REFS mean"]
             if df_t.empty:
                 st.info("No saved run covers this whole window yet.")
@@ -3027,12 +3053,12 @@ elif analysis_mode == "Short-Range Forecast":
                                "one run; the window moves forward 6 hours with each run, so part of a "
                                "change can come from the hours that entered or left it.")
                 else:
-                    w0 = df_t["init"].max()
+                    w0 = sr_start if sr_start is not None else df_t["init"].max()
                     w0l = pd.Timestamp(w0).tz_localize("UTC").tz_convert("America/Los_Angeles")
                     w1l = w0l + pd.Timedelta(hours=sr_hours)
                     st.caption(f"REFS mean total for {w0l:%b %d %-I %p} to {w1l:%b %d %-I %p} Pacific as "
                                "forecast by each run. A run only appears if it covers all those hours.")
-                _plot(forecast.fig_trend(sr_series, f"Next {sr_hours} h", compact=sr_phone),
+                _plot(forecast.fig_trend(sr_series, f"{sr_hours} h" if sr_start is not None else f"Next {sr_hours} h", compact=sr_phone),
                       use_container_width=True)
                 tsum = forecast.trend_summary(sr_series)
                 tshow = tsum.copy()
