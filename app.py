@@ -2768,6 +2768,54 @@ elif analysis_mode == "Medium-Range Forecast":
             else:
                 trend_section(trend_data, forecast.TREND_MODELS, blend["date"].min(), "fc_trend")
 
+        st.subheader("California map, blend mean")
+
+        @st.cache_data(ttl=1800, show_spinner=False)
+        def cached_blend_days(refresh):
+            return forecast.common_blend_days()
+
+        @st.cache_data(ttl=1800, show_spinner="Averaging the models over California...", max_entries=12)
+        def cached_blend_grid(d0, d1, refresh):
+            return forecast.blend_mean_grid(d0, d1)
+
+        try:
+            map_days = cached_blend_days(FC_REFRESH)
+        except Exception as exc:  # noqa: BLE001
+            map_days = []
+            st.warning(f"The model runs could not be loaded for the map: {exc}")
+        if not map_days:
+            st.info("No published model run covers a full day right now.")
+        else:
+            md0, md1 = st.select_slider(
+                "Days to total", options=map_days, value=(map_days[0], map_days[min(6, len(map_days) - 1)]),
+                format_func=lambda d: f"{d:%a %b} {d.day}", key="fc_map_days",
+            )
+            try:
+                glat, glon, gtot, used = cached_blend_grid(md0, md1, FC_REFRESH)
+            except Exception as exc:  # noqa: BLE001
+                st.info(f"No model run covers those days ({exc}).")
+            else:
+                import filled_map
+                import numpy as np
+                la2, lo2 = np.meshgrid(glat, glon, indexing="ij")
+                span_txt = (f"{md0:%b} {md0.day}" if md0 == md1 else
+                            f"{md0:%b} {md0.day}-{md1.day if md1.month == md0.month else md1.strftime('%b ') + str(md1.day)}")
+                runs_txt = ", ".join(f"{m} {pd.Timestamp(t):%b %d %Hz}" for m, t in used.items())
+                filled_map.show(
+                    st, la2.ravel(), lo2.ravel(), gtot.ravel(),
+                    f"Forecast precipitation, {span_txt}",
+                    f"Blend mean of {len(used)} model{'s' if len(used) > 1 else ''} (equal weight per model), "
+                    f"Pacific days · {runs_txt}",
+                    kind="inches", phone=PHONE_VIEW, key="fc_blend_map",
+                    file_name=f"blend_mean_{md0:%Y%m%d}_{md1:%Y%m%d}.png",
+                    footer="0.25° model grids, interpolated · caclimateanalysis.streamlit.app",
+                    highlight=(),
+                )
+                st.caption("The mean of the ensemble members, so it smooths out where any one storm track "
+                           "goes: individual members can be much wetter or drier. Model cells are about "
+                           "25 km across, too coarse for local terrain effects. City labels read the map at "
+                           "that spot.")
+
         st.caption(
             "Skill declines with lead time. Treat later days as a range of possibilities, "
             "not a single expected total. Data: Google WeatherNext 2 and ECMWF open data, "

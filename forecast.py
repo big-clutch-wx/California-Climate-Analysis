@@ -91,6 +91,77 @@ def load_cube(prefix):
     return _CUBE_CACHE[prefix][1], meta
 
 
+CA_BOX = (32.0, 42.25, -124.75, -113.75)       # lat0, lat1, lon0, lon1 for the California map
+
+
+def model_mean_hourly_grid(model, box=CA_BOX, timezone="America/Los_Angeles"):
+    """One model's member-mean hourly precipitation (mm) over a box, from the published run:
+    (local hour-ending times, lat, lon, values[hour, ny, nx]). 6 h totals are spread evenly over
+    their hours, as in wn2_cube_hourly."""
+    prefix, _ = CUBE_SOURCES[model]
+    cube, meta = load_cube(prefix)
+    init = pd.Timestamp(meta["init_utc"]).tz_convert("UTC")
+    lat, lon = cube["lat"].astype(float), cube["lon"].astype(float)
+    iy = np.nonzero((lat >= box[0]) & (lat <= box[1]))[0]
+    ix = np.nonzero((lon >= box[2]) & (lon <= box[3]))[0]
+    sub = cube["precip"][:, :, iy[0]:iy[-1] + 1, ix[0]:ix[-1] + 1].astype("float32")
+    win = sub.mean(axis=0) / float(cube["scale"])                  # (window, ny, nx), member mean
+    lead = cube["lead_hours"].astype(int)
+    hours = np.arange(1, int(lead.max()) + 1)
+    window_of_hour = np.searchsorted(lead, hours)
+    width = np.diff(np.concatenate([[0], lead]))[window_of_hour]
+    local = (init + pd.to_timedelta(hours, unit="h")).tz_convert(timezone).tz_localize(None)
+    return local, lat[iy[0]:iy[-1] + 1], lon[ix[0]:ix[-1] + 1], win[window_of_hour] / width[:, None, None], init
+
+
+def blend_mean_grid(first_day, last_day, box=CA_BOX):
+    """Blend-mean precipitation (in) for the Pacific days first_day..last_day on the WN2 grid:
+    each model's member mean, then the models averaged with equal weight (as in the point blend).
+    A model counts only if its run covers every hour of those days. Returns
+    (lat, lon, total_in[ny, nx], {model: init}) or raises if no model covers the days."""
+    d0 = pd.Timestamp(first_day).normalize()
+    d1 = pd.Timestamp(last_day).normalize() + pd.Timedelta(days=1)       # exclusive end
+    need = int((d1 - d0) / pd.Timedelta(hours=1))
+    fields, used, grid = [], {}, None
+    for model in CUBE_SOURCES:
+        try:
+            local, lat, lon, vals, init = model_mean_hourly_grid(model, box)
+        except Exception:  # noqa: BLE001 - a missing model just drops out
+            continue
+        # hour-ending label t covers (t-1h, t]: the day's hours end at 01:00 ... 24:00
+        sel = (local > d0) & (local <= d1)
+        if sel.sum() < need:
+            continue
+        total = vals[sel].sum(axis=0) / 25.4
+        if grid is None:
+            grid = (lat, lon)
+        else:                                  # put other models on the first model's grid (nearest cell)
+            jy = np.array([_nearest(lat, v) for v in grid[0]])
+            jx = np.array([_nearest(lon, v) for v in grid[1]])
+            total = total[np.ix_(jy, jx)]
+        fields.append(total)
+        used[model] = init
+    if not fields:
+        raise ValueError("no model run covers those days")
+    return grid[0], grid[1], np.mean(fields, axis=0), used
+
+
+def common_blend_days():
+    """Pacific days fully covered by every published model run (for the map's day picker)."""
+    days = None
+    for model in CUBE_SOURCES:
+        try:
+            local, *_ = model_mean_hourly_grid(model, box=(37, 37.3, -122, -121.7))
+        except Exception:  # noqa: BLE001
+            continue
+        # an hour-ending label at midnight belongs to the day before
+        lab = (local - pd.Timedelta(minutes=1)).floor("D")
+        cnt = pd.Series(1, index=lab).groupby(level=0).size()
+        full = set(cnt[cnt >= 23].index)       # 23 or 25 on DST days
+        days = full if days is None else days & full
+    return sorted(days or [])
+
+
 def load_wn2_cube():
     return load_cube("wn2")
 
