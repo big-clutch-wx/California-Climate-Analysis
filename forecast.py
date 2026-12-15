@@ -813,7 +813,40 @@ def load_trend(name):
     return resp.json()
 
 
-def trend_series(trend, start, n_days, rolling=True):
+def load_region_trend(name):
+    """WN2 run history for a hydrologic region (written by the job), or None."""
+    resp = requests.get(TREND_BASE + "regions/" + trend_slug(name) + ".json", timeout=20)
+    if resp.status_code in (403, 404):
+        return None
+    resp.raise_for_status()
+    return resp.json()
+
+
+def refs_trend_series(trend, n_hours, rolling=True, start=None):
+    """REFS-mean totals (in) per run over n_hours.
+
+    rolling=True: each run's own first n_hours. rolling=False: the same hours for every run,
+    from `start` (UTC, default the newest run's start) to start + n_hours; a run only counts
+    when it covers them all. Same shape as trend_series (no blend)."""
+    runs = trend.get("runs", {}).get("REFS", []) if trend else []
+    rows = []
+    if runs and not rolling and start is None:
+        start = max(pd.Timestamp(r["init"]).tz_localize(None) for r in runs)
+    for run in runs:
+        init = pd.Timestamp(run["init"]).tz_localize(None)
+        vals = run.get("hourly_in") or []
+        if rolling:
+            total = sum(vals[:n_hours]) if len(vals) >= n_hours else None
+        else:
+            off = int((pd.Timestamp(start) - init) / pd.Timedelta(hours=1))
+            total = sum(vals[off:off + n_hours]) if off >= 0 and off + n_hours <= len(vals) else None
+        if total is not None:
+            rows.append((init, float(total)))
+    return {"models": {"REFS mean": pd.DataFrame(sorted(rows), columns=["init", "total"])},
+            "blend": pd.DataFrame(columns=["init", "total"])}
+
+
+def trend_series(trend, start, n_days, rolling=True, models=None):
     """Window totals (in) per run.
 
     rolling=True: each run's own first n_days complete Pacific days, so every run
@@ -828,7 +861,8 @@ def trend_series(trend, start, n_days, rolling=True):
     need = [(pd.Timestamp(start) + pd.Timedelta(days=i)).strftime("%Y-%m-%d")
             for i in range(n_days)]
     per_model = {}                       # model -> list of (init, total or None)
-    for model in TREND_MODELS:
+    models_used = list(models or TREND_MODELS)
+    for model in models_used:
         rows = []
         for run in trend.get("runs", {}).get(model, []):
             init = pd.Timestamp(run["init"]).tz_localize(None)
@@ -845,7 +879,7 @@ def trend_series(trend, start, n_days, rolling=True):
         m: pd.DataFrame([(i, t) for i, t in rows if t is not None], columns=["init", "total"])
         for m, rows in per_model.items()
     }
-    inits = sorted({i for rows in per_model.values() for i, _ in rows})
+    inits = sorted({i for rows in per_model.values() for i, _ in rows}) if len(models_used) > 1 else []
     blend_rows = []
     for t in inits:
         vals = []

@@ -2368,6 +2368,60 @@ elif analysis_mode == "Medium-Range Forecast":
         )
         return metric == f"Chance of {word}", threshold
 
+    def trend_section(trend_data, models, first_day, key, history_note=None):
+        """Forecast trend: each run's total over a window, run by run, for the given models
+        (more than one: the blend line too)."""
+        tc1, tc2 = st.columns([3, 2])
+        n_days = tc1.slider("Total over (days)", 1, 15, 7, key=f"{key}_span")
+        window_kind = tc2.radio(
+            "Window", ["Each run's own days", "Same dates for every run"],
+            horizontal=True, key=f"{key}_window",
+        )
+        rolling = window_kind.startswith("Each")
+        span = f"Next {n_days} day{'s' if n_days > 1 else ''}"
+        window_start = first_day
+        window_end = window_start + pd.Timedelta(days=n_days - 1)
+        series = forecast.trend_series(trend_data, window_start, n_days, rolling=rolling, models=models)
+        if all(df.empty for df in series["models"].values()):
+            st.info("No saved run covers this whole window yet.")
+            return
+        blend_txt = "; the blend uses each model's newest run at that time" if len(models) > 1 else ""
+        if rolling:
+            st.caption(
+                f"Total precipitation over each run's own first {n_days} day{'s' if n_days > 1 else ''} "
+                f"(from its first complete Pacific-time day). Each point is one model run{blend_txt}. "
+                "The window moves forward a few hours with each run, so part of a change can come "
+                "from the days that entered or left it."
+            )
+        else:
+            st.caption(
+                f"Total precipitation for {window_start.strftime('%b %d')} to "
+                f"{window_end.strftime('%b %d')} as forecast by each run. Each point is one model "
+                f"run{blend_txt}. A run only appears if it covers the whole window."
+            )
+        _plot(forecast.fig_trend(series, span, font_size=FONT_CUMULATIVE_CHART, compact=PHONE_VIEW),
+              use_container_width=True)
+        tsum = forecast.trend_summary(series)
+        tshow = tsum.copy()
+        tshow["Total (in)"] = tshow["Total (in)"].map(lambda v: f"{v:.2f}")
+        for col in ("vs previous run", "vs ~24 h earlier", "vs oldest kept"):
+            tshow[col] = tshow[col].map(lambda v: "–" if pd.isna(v) else f"{v:+.2f}")
+        _table(tshow, use_container_width=True, hide_index=True, title="Forecast trend by model run")
+        saved_runs = sum(len(trend_data.get("runs", {}).get(m, [])) for m in models)
+        shown_runs = sum(len(df) for df in series["models"].values())
+        if shown_runs < saved_runs:
+            st.caption(
+                f"{shown_runs} of {saved_runs} saved runs reach the end of this window. Each run "
+                "stops 15 days after it starts, so older runs fall short of the later days, and the "
+                "longer the window the fewer older runs qualify."
+            )
+        st.caption(history_note or (
+            "Changes are in inches: positive means the latest run is wetter. History keeps the "
+            "last 12 runs for WN2 and AIFS-ENS and the last 6 for EPS (00z and 12z only), so each "
+            "model covers about three days. Runs fill in from when saving began, so some lines "
+            "start short."
+        ))
+
     if forecast_mode == "Regional (WN2)":
 
         st.header("Medium-Range Forecast (WeatherNext 2)")
@@ -2487,6 +2541,27 @@ elif analysis_mode == "Medium-Range Forecast":
                 mime="text/csv",
                 key=f"fc_member_csv_{region_name}",
             )
+
+            st.markdown("**Forecast trend**")
+
+            @st.cache_data(ttl=300, show_spinner=False)
+            def cached_region_trend(name, refresh):
+                return forecast.load_region_trend(name)
+
+            try:
+                rtrend = cached_region_trend(region_name, FC_REFRESH)
+            except Exception as exc:  # noqa: BLE001
+                rtrend = None
+                st.warning(f"Run history could not be loaded: {exc}")
+            if not rtrend or not rtrend.get("runs", {}).get("WN2"):
+                st.info(f"No WN2 run history has been saved for {region_name} yet. The forecast job "
+                        "saves one with each new run once its latest version is deployed.")
+            else:
+                trend_section(rtrend, ["WN2"], per_member["date"].min(), f"fc_rtrend_{region_name}",
+                              history_note=(
+                                  "Region average over the WN2 grid cells inside the region. Changes are "
+                                  "in inches: positive means the latest run is wetter. History keeps the "
+                                  "last 12 WN2 runs (about three days)."))
 
         st.caption(
             "Skill declines with lead time. Treat later days as a range of possibilities, "
@@ -2679,67 +2754,7 @@ elif analysis_mode == "Medium-Range Forecast":
             elif trend_data is None:
                 st.info(f"No run history has been saved for {choice} yet.")
             else:
-                tc1, tc2 = st.columns([3, 2])
-                span = tc1.radio(
-                    "Total over",
-                    ["Next 3 days", "Next 5 days", "Next 7 days", "Next 10 days", "Next 14 days"],
-                    index=2, horizontal=True, key="fc_trend_span",
-                )
-                window_kind = tc2.radio(
-                    "Window",
-                    ["Each run's own days", "Same dates for every run"],
-                    horizontal=True, key="fc_trend_window",
-                )
-                rolling = window_kind.startswith("Each")
-                n_days = int(span.split()[1])
-                window_start = blend["date"].min()
-                window_end = window_start + pd.Timedelta(days=n_days - 1)
-                series = forecast.trend_series(trend_data, window_start, n_days, rolling=rolling)
-                if all(df.empty for df in series["models"].values()):
-                    st.info("No saved run covers this whole window yet.")
-                else:
-                    if rolling:
-                        st.caption(
-                            f"Total precipitation over each run's own first {n_days} days "
-                            "(from its first complete Pacific-time day). Each point is one "
-                            "model run; the blend uses each model's newest run at that time. "
-                            "The window moves forward a few hours with each run, so part of "
-                            "a change can come from the days that entered or left it."
-                        )
-                    else:
-                        st.caption(
-                            f"Total precipitation for {window_start.strftime('%b %d')} to "
-                            f"{window_end.strftime('%b %d')} as forecast by each run. Each "
-                            "point is one model run; the blend uses each model's newest run "
-                            "at that time. A run only appears if it covers the whole window."
-                        )
-                    _plot(
-                        forecast.fig_trend(series, span, font_size=FONT_CUMULATIVE_CHART,
-                                           compact=PHONE_VIEW),
-                        use_container_width=True,
-                    )
-                    tsum = forecast.trend_summary(series)
-                    tshow = tsum.copy()
-                    tshow["Total (in)"] = tshow["Total (in)"].map(lambda v: f"{v:.2f}")
-                    for col in ("vs previous run", "vs ~24 h earlier", "vs oldest kept"):
-                        tshow[col] = tshow[col].map(lambda v: "–" if pd.isna(v) else f"{v:+.2f}")
-                    _table(tshow, use_container_width=True, hide_index=True, title="Forecast trend by model run")
-                    saved_runs = sum(len(trend_data.get("runs", {}).get(m, []))
-                                     for m in forecast.TREND_MODELS)
-                    shown_runs = sum(len(df) for df in series["models"].values())
-                    if shown_runs < saved_runs:
-                        st.caption(
-                            f"{shown_runs} of {saved_runs} saved runs reach the end of this "
-                            "window. Each run stops 15 days after it starts, so older runs "
-                            "fall short of the later days, and the longer the window the "
-                            "fewer older runs qualify."
-                        )
-                    st.caption(
-                        "Changes are in inches: positive means the latest run is wetter. "
-                        "History keeps the last 12 runs for WN2 and AIFS-ENS and the last 6 "
-                        "for EPS (00z and 12z only), so each model covers about three days. "
-                        "Runs fill in from when saving began, so some lines start short."
-                    )
+                trend_section(trend_data, forecast.TREND_MODELS, blend["date"].min(), "fc_trend")
 
         st.caption(
             "Skill declines with lead time. Treat later days as a range of possibilities, "
@@ -2975,6 +2990,62 @@ elif analysis_mode == "Short-Range Forecast":
     st.markdown("**Totals by Pacific day (inches)**")
     _table(forecast.sr_day_table(sr_df), use_container_width=True, title="Totals by Pacific day (inches)")
     st.caption("* partial day (the run starts or ends partway through it).")
+
+    if not sr_snow:
+        st.subheader("Forecast trend")
+
+        @st.cache_data(ttl=300, show_spinner=False)
+        def cached_sr_trend(name, refresh):
+            return forecast.load_trend(name)
+
+        sr_trend = None
+        if sr_choice == "Custom lat/lon":
+            st.info("Run history is saved for the preset cities only. Pick a preset to see how its "
+                    "forecast has changed from run to run.")
+        else:
+            try:
+                sr_trend = cached_sr_trend(sr_choice, sr_refresh)
+            except Exception as exc:  # noqa: BLE001
+                st.warning(f"Run history could not be loaded: {exc}")
+            if not sr_trend or not sr_trend.get("runs", {}).get("REFS"):
+                st.info(f"No REFS run history has been saved for {sr_choice} yet. The forecast job saves "
+                        "one with each new run once its latest version is deployed.")
+                sr_trend = None
+        if sr_trend:
+            t1, t2 = st.columns([3, 2])
+            sr_hours = t1.slider("Total over (hours)", 6, 60, 24, step=6, key="sr_trend_span")
+            sr_kind = t2.radio("Window", ["Each run's own hours", "Same hours for every run"],
+                               horizontal=True, key="sr_trend_window")
+            sr_rolling = sr_kind.startswith("Each")
+            sr_series = forecast.refs_trend_series(sr_trend, sr_hours, rolling=sr_rolling)
+            df_t = sr_series["models"]["REFS mean"]
+            if df_t.empty:
+                st.info("No saved run covers this whole window yet.")
+            else:
+                if sr_rolling:
+                    st.caption(f"REFS mean total over each run's own first {sr_hours} hours. Each point is "
+                               "one run; the window moves forward 6 hours with each run, so part of a "
+                               "change can come from the hours that entered or left it.")
+                else:
+                    w0 = df_t["init"].max()
+                    w0l = pd.Timestamp(w0).tz_localize("UTC").tz_convert("America/Los_Angeles")
+                    w1l = w0l + pd.Timedelta(hours=sr_hours)
+                    st.caption(f"REFS mean total for {w0l:%b %d %-I %p} to {w1l:%b %d %-I %p} Pacific as "
+                               "forecast by each run. A run only appears if it covers all those hours.")
+                _plot(forecast.fig_trend(sr_series, f"Next {sr_hours} h", compact=sr_phone),
+                      use_container_width=True)
+                tsum = forecast.trend_summary(sr_series)
+                tshow = tsum.copy()
+                tshow["Total (in)"] = tshow["Total (in)"].map(lambda v: f"{v:.2f}")
+                for col in ("vs previous run", "vs ~24 h earlier", "vs oldest kept"):
+                    tshow[col] = tshow[col].map(lambda v: "–" if pd.isna(v) else f"{v:+.2f}")
+                _table(tshow, use_container_width=True, hide_index=True, title="REFS trend by run")
+                saved = len(sr_trend["runs"]["REFS"])
+                if len(df_t) < saved:
+                    st.caption(f"{len(df_t)} of {saved} saved runs cover this window. Each run reaches 60 "
+                               "hours, so older runs fall short of the later hours.")
+                st.caption("Changes are in inches: positive means the latest run is wetter. History keeps "
+                           "the last 8 REFS runs (about two days).")
 
 elif analysis_mode == "Oscillations":
     try:
