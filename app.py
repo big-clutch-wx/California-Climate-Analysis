@@ -2304,12 +2304,12 @@ elif analysis_mode == "Medium-Range Forecast":
         FC_REFRESH = forecast_refresh_button("fc_update_btn")
     forecast_day_key = f"{forecast_day_key}|r{FC_REFRESH}"
 
-    def member_plume_fig(members, means):
+    def member_plume_fig(members, means, title=None):
         return forecast.fig_member_plume(
             members, means,
             member_font=FONT_MEMBER_CELLS, mean_font=FONT_MEAN_CELLS,
             label_font=FONT_MEMBER_LABELS, date_font=FONT_DATE_LABELS,
-            colorbar_font=FONT_COLORBAR, compact=PHONE_VIEW,
+            colorbar_font=FONT_COLORBAR, compact=PHONE_VIEW, title=title,
         )
 
     def cumulative_fig(summary, mean_label="Mean", what="precipitation"):
@@ -2532,14 +2532,14 @@ elif analysis_mode == "Medium-Range Forecast":
                 key=f"fc_member_mode_{region_name}",
             )
             mm = forecast.member_matrix(per_member, cumulative=(mm_mode == "Cumulative"))
-            st.markdown(
-                f"**WN2** ({per_member['member'].nunique()} members{run_label(per_member)})"
-            )
             members_only = mm.iloc[:-1].copy()
             members_only.index = ["CONT" if i == "Control" else i for i in members_only.index]
             mean_row = mm.loc[["Mean"]].rename(index={"Mean": "MEAN"})
-            _plot(member_plume_fig(members_only, mean_row),
-                            use_container_width=True)
+            _plot(member_plume_fig(
+                members_only, mean_row,
+                title=(f"{region_name}: WN2 ({per_member['member'].nunique()} members"
+                       f"{run_label(per_member)}), {mm_mode.lower()} precipitation (in)")),
+                use_container_width=True)
             st.caption(
                 mm_mode
                 + " region-average precipitation in inches for each of the 64 members "
@@ -2708,20 +2708,21 @@ elif analysis_mode == "Medium-Range Forecast":
             blend, cumulative=(mm_mode == "Cumulative"), per_model=per_model
         )
 
-        st.markdown("**Blend mean**")
         _plot(
             forecast.fig_mean_strip(
                 blend_mean, mean_font=FONT_MEAN_CELLS, label_font=FONT_MEMBER_LABELS,
                 date_font=FONT_DATE_LABELS, colorbar_font=FONT_COLORBAR,
                 compact=PHONE_VIEW,
+                title=f"{point_name}: blend mean, {mm_mode.lower()} {sp_what} (in)",
             ),
             use_container_width=True,
         )
         for model_name, (m_members, m_mean) in by_model.items():
-            st.markdown(
-                f"**{model_name}** ({len(m_members)} members{run_label(per_model[model_name])})"
-            )
-            _plot(member_plume_fig(m_members, m_mean), use_container_width=True)
+            _plot(member_plume_fig(
+                m_members, m_mean,
+                title=(f"{point_name}: {model_name} ({len(m_members)} members"
+                       f"{run_label(per_model[model_name])}), {mm_mode.lower()} {sp_what} (in)")),
+                use_container_width=True)
 
         st.caption(
             mm_mode + f" {sp_what} in inches for every member of each model "

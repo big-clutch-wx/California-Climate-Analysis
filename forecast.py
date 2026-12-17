@@ -762,8 +762,30 @@ def _short_days(columns):
     return [f"{d:%a}<br>{d.day}" for d in columns]
 
 
+def _title_on_top(fig, title, compact):
+    """Put a heading in the figure itself (above the date labels), so a saved PNG keeps it."""
+    if not title:
+        return fig
+    if compact:                            # narrow phone charts: two lines
+        head, sep, tail = title.rpartition("), ")
+        if sep:
+            title = head + ")<br>" + tail
+        elif ": " in title:
+            title = title.replace(": ", ":<br>", 1)
+    extra = 46 if compact else 60          # room above the (sometimes slanted) date labels
+    m = fig.layout.margin
+    fig.update_layout(
+        height=(fig.layout.height or 0) + extra,
+        margin={"t": (m.t or 0) + extra},
+        title={"text": title, "x": 0.0, "xanchor": "left", "xref": "paper",
+               "y": 1.0, "yanchor": "top", "yref": "container", "pad": {"t": 14 if compact else 6, "l": 2},
+               "font": {"size": 11 if compact else 15, "color": "#111"}},
+    )
+    return fig
+
+
 def fig_member_plume(members, means, member_font=9, mean_font=14, label_font=9,
-                     date_font=12, colorbar_font=8, show_scale=True, compact=False):
+                     date_font=12, colorbar_font=8, show_scale=True, compact=False, title=None):
     """Plume matrix: one row per member and a mean panel underneath.
 
     members, means: DataFrames of inches with date columns; row labels are
@@ -799,7 +821,7 @@ def fig_member_plume(members, means, member_font=9, mean_font=14, label_font=9,
                     "tickfont": {"size": 8},
                     "tickvals": list(means.index), "ticktext": list(means.index)},
         )
-        return fig
+        return _title_on_top(fig, title, compact)
     for tr in _plume_traces(members, days, "y", show_scale, member_font, colorbar_font):
         fig.add_trace(tr)
     for tr in _plume_traces(means, days, "y2", False, mean_font, colorbar_font):
@@ -823,11 +845,11 @@ def fig_member_plume(members, means, member_font=9, mean_font=14, label_font=9,
                 "tickfont": {"size": label_font},
                 "tickvals": list(means.index), "ticktext": list(means.index)},
     )
-    return fig
+    return _title_on_top(fig, title, compact)
 
 
 def fig_mean_strip(means, mean_font=14, label_font=9, date_font=12, colorbar_font=8,
-                   compact=False):
+                   compact=False, title=None):
     """A mean-only plume strip (for the blend mean above the member matrices)."""
     import plotly.graph_objects as go
     days = [d.strftime("%a %b %d") for d in means.columns]
@@ -846,7 +868,7 @@ def fig_mean_strip(means, mean_font=14, label_font=9, date_font=12, colorbar_fon
                    "tickfont": {"size": 8},
                    "tickvals": list(means.index), "ticktext": list(means.index)},
         )
-        return fig
+        return _title_on_top(fig, title, compact)
     for tr in _plume_traces(means, days, "y", False, mean_font, colorbar_font):
         fig.add_trace(tr)
     row_px = 56
@@ -860,7 +882,7 @@ def fig_mean_strip(means, mean_font=14, label_font=9, date_font=12, colorbar_fon
                "tickfont": {"size": label_font},
                "tickvals": list(means.index), "ticktext": list(means.index)},
     )
-    return fig
+    return _title_on_top(fig, title, compact)
 
 
 # ---------------------------------------------------------------------------
