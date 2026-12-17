@@ -779,7 +779,7 @@ def _title_on_top(fig, title, compact):
         margin={"t": (m.t or 0) + extra},
         title={"text": title, "x": 0.0, "xanchor": "left", "xref": "paper",
                "y": 1.0, "yanchor": "top", "yref": "container", "pad": {"t": 14 if compact else 6, "l": 2},
-               "font": {"size": 11 if compact else 15, "color": "#111"}},
+               "font": {"size": 11 if compact else 15}},   # colour from the theme (dark mode too)
     )
     return fig
 
