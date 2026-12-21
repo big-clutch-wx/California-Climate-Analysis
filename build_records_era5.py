@@ -23,6 +23,8 @@ RUN
   python build_records_era5.py --grid wide        # the 1 degree North Pacific grid (own cache/folder)
   python build_records_era5.py --region-series    # region averages for Period summary (minutes, no download)
   python build_records_era5.py --monthly-grids    # monthly averages for the anomaly maps (add --grid wide too)
+  python build_records_era5.py --ivt              # vapor transport (IVT): its own download and records, fine
+        # grid only. Works with --test-year, --start/--end, --no-stats and --stats-only like the main build.
 
 To go faster, run several windows, each on its own years, with --no-stats, then the records once:
   python build_records_era5.py --start 1950 --end 1974 --no-stats
@@ -80,7 +82,7 @@ PL_WANT = [("z500", "z", 500), ("t850", "t", 850), ("u250", "u", 250), ("v250", 
 
 # plausible ranges for the checks after each year (stored units)
 CHECK = {"msl": (950, 1060), "z500": (4800, 6100), "t2m": (-45, 55), "t850": (-35, 40),
-         "ws250": (0, 120), "ws10": (0, 60), "pwat": (0, 80)}
+         "ws250": (0, 120), "ws10": (0, 60), "pwat": (0, 80), "ivt": (20, 600)}
 
 
 GRID = R.GRIDS["fine"]           # set from --grid in main()
@@ -150,6 +152,44 @@ def read_year(year, sfc, pl, names):
             raise SystemExit(f"{year}: {k} averages {m:.1f} {R.VARS[k]['units']}, outside {lo}-{hi}. "
                              "Stopped so nothing wrong is saved; run --inspect and check the names.")
     return common, out
+
+
+def read_year_ivt(year, sfc, pl, names, block=100):
+    """Vapor transport at every 00/12 UTC time of a year: humidity and wind on R.PWAT_LEVELS down to the
+    surface pressure, the same calculation the forecast job uses. Returns (times, {"ivt": ...}) or None."""
+    std, slat, slon = BCI.dims(sfc)
+    ptd, plat, plon = BCI.dims(pl)
+    ssl, s_t = strided(pd.DatetimeIndex(sfc[std].values), year)
+    psl, p_t = strided(pd.DatetimeIndex(pl[ptd].values), year)
+    if ssl is None or psl is None:
+        return None
+    common = s_t.intersection(p_t)
+    si, pi = s_t.get_indexer(common), p_t.get_indexer(common)
+    LAT, LON = GRID["lat"], GRID["lon"]
+    ps = BCI.read_box(sfc[names["sfc"]["sp"]], std, slat, slon, ssl, LAT, LON)[si]
+    f = {}
+    for k in ("q", "u", "v"):
+        f[k] = np.stack([BCI.read_box(level_da(pl, names["pl"][k], lev), ptd, plat, plon, psl, LAT, LON)[pi]
+                         .astype("float32") for lev in R.PWAT_LEVELS], axis=1)       # [time, level, lat, lon]
+        print(f"   {k} read", flush=True)
+    out = np.concatenate([R.ivt_from_levels(f["q"][a:a + block], f["u"][a:a + block], f["v"][a:a + block],
+                                            R.PWAT_LEVELS, ps[a:a + block]).astype("float32")
+                          for a in range(0, len(common), block)])
+    lo, hi = CHECK["ivt"]
+    m = float(np.nanmean(out))
+    if not lo <= m <= hi:
+        raise SystemExit(f"{year}: ivt averages {m:.1f} kg/m/s, outside {lo}-{hi}. Stopped so nothing wrong is saved.")
+    return common, {"ivt": out}
+
+
+def cached(cache, key="msl"):
+    """The cached year files holding a variable (IVT has its own)."""
+    return sorted(f for f in cache.glob("ivt_*.npz" if key == "ivt" else "rec_*.npz") if ".partial" not in f.name)
+
+
+def grid_vars(cache):
+    """This grid's variables that are in the cache (IVT only once it has been downloaded)."""
+    return [k for k in GRID["vars"] if k != "ivt" or cached(cache, "ivt")]
 
 
 def terrain(sfc):
@@ -249,19 +289,32 @@ def write_region_series(cache, out_dir, start, end):
         raise SystemExit("No cached years for the region series.")
     masks = region_masks()
     names = list(masks)
-    hours, data = [], {k: [] for k in GRID["vars"]}
+    main_vars = [k for k in GRID["vars"] if k != "ivt"]
+    hours, data = [], {k: [] for k in main_vars}
+
+    def means(z, k):
+        v = R.unpack(z[k], k)                              # [time, ny, nx]
+        return np.stack([np.nanmean(v[:, masks[n]], axis=1) for n in names], axis=1)
+
     t0 = time.time()
     for f in files:
         with np.load(f) as z:
             hours.append(z["hours"])
-            for k in GRID["vars"]:
-                v = R.unpack(z[k], k)                      # [time, ny, nx]
-                data[k].append(np.stack([np.nanmean(v[:, masks[n]], axis=1) for n in names], axis=1))
-    np.savez_compressed(out_dir / "region_series.npz", hours=np.concatenate(hours).astype("int64"),
+            for k in main_vars:
+                data[k].append(means(z, k))
+    hours = np.concatenate(hours).astype("int64")
+    data = {k: np.concatenate(v).astype("float32") for k, v in data.items()}
+    if cached(cache, "ivt"):                               # own files: put on the same times, gaps missing
+        ivt = np.full((len(hours), len(names)), np.nan, "float32")
+        for f in cached(cache, "ivt"):
+            with np.load(f) as z:
+                _, i_all, i_ivt = np.intersect1d(hours, z["hours"], return_indices=True)
+                ivt[i_all] = means(z, "ivt")[i_ivt]
+        data["ivt"] = ivt
+    np.savez_compressed(out_dir / "region_series.npz", hours=hours,
                         regions=np.array(names), points=np.array([int(masks[n].sum()) for n in names]),
-                        **{k: np.concatenate(v).astype("float32") for k, v in data.items()},
-                        units=np.array([R.VARS[k]["units"] for k in GRID["vars"]]), vars=np.array(GRID["vars"]))
-    print(f"region series: {len(names)} regions, {sum(len(h) for h in hours)} times, {time.time() - t0:.0f} s -> "
+                        **data, units=np.array([R.VARS[k]["units"] for k in data]), vars=np.array(list(data)))
+    print(f"region series: {len(names)} regions, {len(hours)} times, {', '.join(data)}, {time.time() - t0:.0f} s -> "
           f"{out_dir / 'region_series.npz'}")
 
 
@@ -275,9 +328,9 @@ def write_monthly_grids(cache, out_dir, start, end):
     mdir = out_dir / "monthly"
     mdir.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    for key in GRID["vars"]:
+    for key in grid_vars(cache):
         months, means, counts = [], [], []
-        for f in files:
+        for f in cached(cache, key):
             with np.load(f) as z:
                 t = pd.DatetimeIndex(z["hours"].astype("datetime64[h]"))
                 v = R.unpack(z[key], key)
@@ -315,6 +368,9 @@ def main():
     ap.add_argument("--monthly-grids", action="store_true",
                     help="only write records_era5/[wide/]monthly/<var>.npz (monthly averages at every grid point) "
                          "from the cache, for the Period summary anomaly maps; no download")
+    ap.add_argument("--ivt", action="store_true",
+                    help="vapor transport (IVT) only: download it into its own cache files and compute its "
+                         "records; the other variables are left alone")
     ap.add_argument("--no-stats", action="store_true",
                     help="only download and cache years; for several windows each given its own --start/--end. "
                          "Run --stats-only once they have all finished.")
@@ -329,7 +385,13 @@ def main():
     cache.mkdir(exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     upload = f"gs://cawn2/records/era5/{GRID['subdir']}"
-    print(f"grid {args.grid}: {len(GRID['lat'])} x {len(GRID['lon'])} points, {', '.join(GRID['vars'])}")
+    if args.ivt and args.grid != "fine":
+        raise SystemExit("IVT is built on the fine (West Coast) grid only.")
+    prefix = "ivt" if args.ivt else "rec"
+    reader = read_year_ivt if args.ivt else read_year
+    doing = ["ivt"] if args.ivt else [k for k in GRID["vars"] if k != "ivt"]
+    flag = "--ivt " if args.ivt else ""
+    print(f"grid {args.grid}: {len(GRID['lat'])} x {len(GRID['lon'])} points, {', '.join(doing)}")
 
     if args.monthly_grids:
         write_monthly_grids(cache, out_dir, 1900, 9999)
@@ -354,6 +416,8 @@ def main():
                    if v is None and not (g == "sfc" and k in OPTIONAL_SFC) and k != "q"]
         if not names["sfc"].get("tcwv") and not (names["sfc"].get("sp") and names["pl"].get("q")):
             missing.append("PWAT (needs sfc:tcwv, or sfc:sp and pl:q)")
+        if args.ivt and not (names["sfc"].get("sp") and names["pl"].get("q")):
+            missing.append("IVT (needs sfc:sp and pl:q)")
         if args.inspect or missing:
             for label, ds in (("single levels", sfc), ("pressure levels", pl)):
                 t, la, lo = BCI.dims(ds)
@@ -367,7 +431,7 @@ def main():
             return
         if args.test_year:
             t0 = time.time()
-            got = read_year(args.test_year, sfc, pl, names)
+            got = reader(args.test_year, sfc, pl, names)
             if got is None:
                 raise SystemExit("That year is not in the stores.")
             times, vals = got
@@ -386,16 +450,16 @@ def main():
         std = BCI.dims(sfc)[0]
         last_year = int(pd.DatetimeIndex(sfc[std].values).year.max())
         for year in range(args.start, min(args.end, last_year) + 1):
-            f = cache / f"rec_{year}.npz"
+            f = cache / f"{prefix}_{year}.npz"
             if year < last_year and f.exists():
                 with np.load(f) as z:
-                    ok = z[GRID["vars"][0]].shape[1:] == (len(GRID["lat"]), len(GRID["lon"]))
+                    ok = z[doing[0]].shape[1:] == (len(GRID["lat"]), len(GRID["lon"]))
                 if ok:
                     continue
                 print(f"{year}: cached on a different grid; reading again")
             t0 = time.time()
             print(f"{year}: reading ...", flush=True)
-            got = read_year(year, sfc, pl, names)
+            got = reader(year, sfc, pl, names)
             if got is None:
                 continue
             times, vals = got
@@ -403,8 +467,9 @@ def main():
             np.savez_compressed(tmp, hours=times.values.astype("datetime64[h]").astype("int64"),   # window
                                 **{k: R.pack(v, k) for k, v in vals.items()})                      # never reads
             os.replace(tmp, f)                                                                     # half a file
-            print(f"   {len(times)} times in {time.time() - t0:.0f} s; msl {np.nanmean(vals['msl']):.1f} hPa, "
-                  f"pwat {np.nanmean(vals['pwat']):.1f} mm", flush=True)
+            print(f"   {len(times)} times in {time.time() - t0:.0f} s; "
+                  + ", ".join(f"{k} {np.nanmean(vals[k]):.1f} {R.VARS[k]['units']}"
+                              for k in (("ivt",) if args.ivt else ("msl", "pwat"))), flush=True)
 
     if args.download_only:
         print(f"Cached {args.start}-{args.end if args.end < 9999 else 'latest'}. Compute the records with one "
@@ -412,16 +477,16 @@ def main():
         return
     if args.no_stats:
         print("Years cached. When every window has finished, run: python build_records_era5.py "
-              f"{'--grid ' + args.grid + ' ' if args.grid != 'fine' else ''}--stats-only")
+              f"{flag}{'--grid ' + args.grid + ' ' if args.grid != 'fine' else ''}--stats-only")
         return
     # Records always come from every cached year: --start/--end only choose which years to download
     # (an update run with --start 2026 must not leave records built from 2026 alone).
-    files = sorted(f for f in cache.glob("rec_*.npz") if ".partial" not in f.name)
+    files = cached(cache, doing[0])
     if not files:
         raise SystemExit("No cached years to build records from.")
     years = (int(files[0].stem.split("_")[1]), int(files[-1].stem.split("_")[1]))
     print(f"computing records from {years[0]}-{years[1]} ({len(files)} years)")
-    for key in GRID["vars"]:
+    for key in doing:
         hours, parts = [], []
         for f in files:
             with np.load(f) as z:
@@ -433,8 +498,11 @@ def main():
         res = compute_stats(times, vals, key)
         write_stats(out_dir, key, res, years, len(times))
         print(f"  {key}: {len(times)} times, done in {time.time() - t0:.0f} s")
-    if args.grid == "fine":
+    if args.grid == "fine" and cached(cache):
         write_region_series(cache, out_dir, 1900, 9999)
+    if args.ivt:
+        print(f"Upload with:\n  gcloud storage cp {out_dir / 'ivt.npz'} {out_dir / 'region_series.npz'} {upload}")
+        return
     print(f"Wrote {out_dir}/*.npz. Upload with:\n  gcloud storage cp {out_dir}/*.npz {upload}")
 
 

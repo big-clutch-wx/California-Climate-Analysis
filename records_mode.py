@@ -41,8 +41,9 @@ DISPLAY = {
     "ws250": ("kt", lambda v: v * 1.943844),
     "ws10": ("mph", lambda v: v * 2.236936),
     "pwat": ("in", lambda v: v / 25.4),
+    "ivt": ("kg/m/s", lambda v: v),
 }
-FMT = {"msl": ".1f", "z500": ".1f", "t2m": ".0f", "t850": ".1f", "ws250": ".0f", "ws10": ".0f", "pwat": ".2f"}
+FMT = {"msl": ".1f", "z500": ".1f", "t2m": ".0f", "t850": ".1f", "ws250": ".0f", "ws10": ".0f", "pwat": ".2f", "ivt": ".0f"}
 
 
 def _get(path):
@@ -137,6 +138,10 @@ def render(refresh_button, presets, phone=False):
     members_of = blend_have if model == "blend" else [model]
     gsets = [set((metas[m].get("grids") or {"fine": metas[m]["vars"]}).get(grid, [])) for m in members_of]
     gvars = set.intersection(*gsets) if gsets else set()
+    # IVT comes from its own step of the job, with its own newest runs (6-hourly there, 00/12 UTC here)
+    ivt_metas = {m: latest_meta(f"ivt/{m}", refresh) for m in members_of} if grid == "fine" else {}
+    if gvars and ivt_metas and all(ivt_metas.values()):
+        gvars = gvars | {"ivt"}
     if not gvars:
         st.info(f"The forecast files do not have the {'1°' if grid == 'wide' else '0.25°'} grid yet "
                 "(the job writes it from its next run after the update).")
@@ -144,6 +149,8 @@ def render(refresh_button, presets, phone=False):
     with c2:
         var = st.selectbox("Variable", [v for v in R.VARS if v in gvars],
                            format_func=lambda v: R.VARS[v]["name"], key=f"rec_var_{grid}")
+    if var == "ivt":
+        metas = {**metas, **ivt_metas}
     info = R.VARS[var]
     with c3:
         sides = (["Highs"] if info["high"] else []) + (["Lows"] if info["low"] else [])
@@ -166,7 +173,8 @@ def render(refresh_button, presets, phone=False):
     except Exception as exc:  # noqa: BLE001
         sub = R.GRIDS[grid]["subdir"]
         st.info(f"The ERA5 records for this variable and map area are not in the bucket yet ({type(exc).__name__}). "
-                f"Build them with build_records_era5.py{' --grid wide' if grid == 'wide' else ''} and upload "
+                f"Build them with build_records_era5.py{' --grid wide' if grid == 'wide' else ''}"
+                f"{' --ivt' if var == 'ivt' else ''} and upload "
                 f"records_era5/{sub}*.npz to gs://cawn2/records/era5/{sub}.")
         return
 
@@ -328,6 +336,8 @@ def _how_it_works():
             "hPa) down to the surface (ERA5's surface pressure; for WN2 one estimated from sea-level pressure, "
             "temperature and terrain). EPS uses its own column water vapour and the AIFS models total column "
             "water, which also counts cloud water, so they run a little higher.\n"
+            "- **Vapor transport (IVT)**: ERA5 and every model are worked out the same way, from humidity and wind on "
+            "8 pressure levels (1000-300 hPa) down to the surface.\n"
             "- **Grids**: forecasts and records use the same grid points: 0.25° for California and the West Coast, "
             "1° for the two Pacific areas (every 4th 0.25° point, not an average). Mountains and valleys are "
             "smoothed even at 0.25°, so a station can see more extreme values than its grid point.\n"

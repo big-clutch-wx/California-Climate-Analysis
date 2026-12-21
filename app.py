@@ -772,7 +772,8 @@ st.session_state["map_highlight"] = [r for r in selected_regions if r != "Califo
 MODE_GROUPS = {
     "History": ["Comparison Mode", "Period Summary", "Extremes / Records"],
     "Forecasts": ["Short-Range Forecast (REFS)", "Regional Forecast (WN2)",
-                  "Single-Point Forecast (Model Blend)", "Seasonal Forecast (SEAS5)", "Forecast vs Records"],
+                  "Single-Point Forecast (Model Blend)", "IVT Forecast", "Seasonal Forecast (SEAS5)",
+                  "Forecast vs Records"],
     "Patterns": ["Oscillations", "Seasonal Analogs", "Analog Search and Scenarios", "Past Day Explorer"],
 }
 MODE_LABELS = {
@@ -781,6 +782,7 @@ MODE_LABELS = {
     "Short-Range Forecast (REFS)": "Short-range (REFS)",
     "Regional Forecast (WN2)": "Regional (WN2)",
     "Single-Point Forecast (Model Blend)": "Single-point (model blend)",
+    "IVT Forecast": "IVT and AR scale",
     "Seasonal Forecast (SEAS5)": "Seasonal (SEAS5)",
     "Oscillations": "Oscillations",
     "Analog Search and Scenarios": "Analog search and scenarios",
@@ -3136,6 +3138,14 @@ elif analysis_mode == "Period Summary":
     import period_mode
     period_mode.render(region_station_scope, load_metadata(str(DATA_DIR)), DATA_DIR, forecast_refresh_button,
                        selected_regions, phone=looks_like_phone())
+
+elif analysis_mode == "IVT Forecast":
+    try:
+        import ivt_mode
+    except ImportError as exc:
+        st.error(f"ivt_mode.py could not be loaded: {exc}")
+        st.stop()
+    ivt_mode.render(forecast_refresh_button, FORECAST_PRESETS, phone=looks_like_phone())
 
 elif analysis_mode == "Forecast vs Records":
     try:

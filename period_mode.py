@@ -316,6 +316,7 @@ MAP_STYLE = {
     "ws250": dict(lines=np.arange(40, 201, 20), fmt="%d", cmap="PuOr_r"),
     "ws10": dict(lines=np.arange(0, 41, 5), fmt="%d", cmap="PuOr_r"),
     "pwat": dict(lines=np.arange(0.25, 2.51, 0.25), fmt="%.2f", cmap="BrBG"),
+    "ivt": dict(lines=np.arange(50, 1001, 50), fmt="%d", cmap="BrBG"),
 }
 STEPS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 4, 5, 10, 20]
 
@@ -472,7 +473,7 @@ def _era5_maps(start, end, label, phone):
         views = [v for v in R.VIEWS if var in R.GRIDS[R.VIEWS[v][4]]["vars"]]
         with m2:
             default = next((i for i, v in enumerate(views) if v.startswith("Northeast")), 0)
-            view = st.selectbox("Map area", views, index=default if var not in ("t2m", "ws10") else 1,
+            view = st.selectbox("Map area", views, index=default if var not in ("t2m", "ws10", "ivt") else 1,
                                 key=f"ps_map_view_{var}")
         la0, la1, lo0, lo1, grid = R.VIEWS[view]
         try:

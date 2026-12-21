@@ -21,7 +21,7 @@ def _axis(a, b, step):
 
 GRIDS = {
     "fine": dict(lat=_axis(30.0, 50.0, 0.25), lon=_axis(-140.0, -110.0, 0.25),           # 81 x 121
-                 vars=("msl", "z500", "t2m", "t850", "ws250", "ws10", "pwat"), subdir=""),
+                 vars=("msl", "z500", "t2m", "t850", "ws250", "ws10", "pwat", "ivt"), subdir=""),
     "wide": dict(lat=_axis(20.0, 65.0, 1.0), lon=_axis(-180.0, -90.0, 1.0),              # 46 x 91
                  vars=("msl", "z500", "t850", "ws250", "pwat"), subdir="wide/"),
 }
@@ -47,6 +47,8 @@ VARS = {
     "ws250": dict(name="250 mb wind", units="m/s", scale=100, high=True, low=False),
     "ws10": dict(name="10 m wind", units="m/s", scale=100, high=True, low=False),
     "pwat": dict(name="Precipitable water", units="mm", scale=100, high=True, low=False),
+    # vapor transport: its own files in the job (records/ivt/) and the ERA5 cache (ivt_<year>.npz)
+    "ivt": dict(name="Vapor transport (IVT)", units="kg/m/s", scale=1, high=True, low=False),
 }
 PWAT_LEVELS = (1000, 925, 850, 700, 600, 500, 400, 300)      # hPa, for models without column water
 MISSING = -32768
@@ -105,3 +107,11 @@ def pwat_from_levels(q, levels_hpa, ps_pa):
         q_bot = qb + (qa - qb) * frac
         total = total + np.where(bottom > pb, 0.5 * (q_bot + qb) * (bottom - pb), 0.0)
     return total / G
+
+
+def ivt_from_levels(q, u, v, levels_hpa, ps_pa):
+    """Integrated vapor transport (kg/m/s) from humidity (kg/kg) and wind (m/s) on pressure levels:
+    the length of the vector (1/g) * integral of q*(u, v) dp, with the same treatment of the ground as
+    pwat_from_levels. Arrays [..., L, ny, nx]. ERA5 and every model go through this one function."""
+    q = np.asarray(q, dtype=float)
+    return np.hypot(pwat_from_levels(q * u, levels_hpa, ps_pa), pwat_from_levels(q * v, levels_hpa, ps_pa))
