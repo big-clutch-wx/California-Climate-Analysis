@@ -113,25 +113,54 @@ def stats(x, w, qs=(10, 50, 90)):
     return mean, out
 
 
+def ar_events(row):
+    """The ARs in one series: [(first step, end step, peak step, peak IVT, hours, rank)], rank 0-5."""
+    row = np.asarray(row, float)
+    on = np.concatenate([[False], row >= AR_THRESHOLDS[0], [False]])
+    edges = np.flatnonzero(on[1:] != on[:-1])
+    out = []
+    for a, b in zip(edges[::2], edges[1::2]):                # steps a .. b-1
+        k = a + int(np.argmax(row[a:b]))
+        dur = int(b - a) * STEP_H
+        rank = int(np.searchsorted(AR_THRESHOLDS, row[k], side="right")) + int(dur > 48) - int(dur < 24)
+        out.append((int(a), int(b), k, float(row[k]), dur, min(rank, 5)))
+    return out
+
+
 def ar_ranks(x, hours, w0, w1):
     """Each member's highest AR scale rank among events peaking from hour w0 to w1 (inclusive).
 
     x [member, step] kg/m/s every STEP_H hours at `hours`. -1: never reaches 250; 0: AR conditions too
     weak and short for AR 1; 1-5: the AR scale. An event keeps its whole length even where it runs
     outside the window; one cut off by the start or end of the forecast counts only what is seen."""
-    out = np.full(len(x), -1)
-    inside = (hours >= w0) & (hours <= w1)
-    for m, row in enumerate(np.asarray(x, float)):
-        on = np.concatenate([[False], row >= AR_THRESHOLDS[0], [False]])
-        edges = np.flatnonzero(on[1:] != on[:-1])
-        for a, b in zip(edges[::2], edges[1::2]):            # steps a .. b-1
-            k = a + int(np.argmax(row[a:b]))
-            if not inside[k]:
-                continue
-            rank = int(np.searchsorted(AR_THRESHOLDS, row[k], side="right"))
-            dur = (b - a) * STEP_H
-            rank += int(dur > 48) - int(dur < 24)
-            out[m] = max(out[m], min(rank, 5))
+    return np.array([max([e[5] for e in ar_events(row) if w0 <= hours[e[2]] <= w1], default=-1) for row in x])
+
+
+def step_levels(x):
+    """[member, step] AR level of the AR each member is in at each step; 0 outside an AR."""
+    out = np.zeros(np.shape(x))
+    for m, row in enumerate(x):
+        for a, b, _, _, _, rank in ar_events(row):
+            out[m, a:b] = rank
+    return out
+
+
+def nearest_level(v):
+    """A mean level -> the closest whole one (halves go up)."""
+    return int(np.floor(v + 0.5))
+
+
+@st.cache_data(show_spinner=False, max_entries=60)
+def place_levels(stamps, places, w0, w1, _pts):
+    """{place: mean over members of the highest AR level reached in the window}. Each model counts equally."""
+    out = {}
+    for name, la, lo in places:
+        per = []
+        for m, _ in stamps:
+            p = _pts[m]
+            i, j = int(np.argmin(np.abs(p["lat"] - la))), int(np.argmin(np.abs(p["lon"] - lo)))
+            per.append(np.maximum(ar_ranks(p["data"][:, :, i, j], p["valid_hours"], w0, w1), 0).mean())
+        out[name] = float(np.mean(per))
     return out
 
 
@@ -214,12 +243,82 @@ def _bars(names, shares, title, horizontal, phone):
     return fig
 
 
+def matrix_fig(place, label, span, x, hours, w0, w1, mean_events, phone):
+    """The AR scale grid (hours by peak IVT): a dot per member's strongest AR, a letter per AR in the mean."""
+    pts = []
+    for row in x:
+        ev = [e for e in ar_events(row) if w0 <= hours[e[2]] <= w1]
+        if ev:
+            pts.append(max(ev, key=lambda e: (e[5], e[3]))[3:6])
+    allp = [(p, d) for p, d, _ in pts] + [(e[3], e[4]) for _, e in mean_events]
+    xmax = max([72] + [d + 6 for _, d in allp])
+    ymax = max([1500] + [np.ceil((p + 50) / 250) * 250 for p, _ in allp])
+    fig = go.Figure()
+    line = dict(color="#222", width=1)
+    fig.add_shape(type="rect", x0=0, x1=xmax, y0=0, y1=250, fillcolor="#f4f5f7", line=line, layer="below")
+    ys = [*AR_THRESHOLDS, ymax]
+    for n in range(5):
+        for x0, x1, adj in ((0, 24, -1), (24, 48, 0), (48, xmax, 1)):
+            lev = min(n + 1 + adj, 5)
+            fig.add_shape(type="rect", x0=x0, x1=x1, y0=ys[n], y1=ys[n + 1], fillcolor=LEVEL_COLORS[lev + 1],
+                          line=line, layer="below")
+            fig.add_annotation(x=x1, y=ys[n + 1], text=f"AR {lev}" if lev else "Below AR 1", showarrow=False,
+                               xanchor="right", yanchor="top", font=dict(size=10, color=LEVEL_TEXT[lev + 1]))
+
+    def nudge(d, amount):                                    # keep 24 h and 48 h inside the box they belong to
+        return d + abs(amount) + 0.4 if d == 24 else d - abs(amount) - 0.4 if d == 48 else d + amount
+    if pts:
+        jit = np.random.default_rng(0).uniform(-2, 2, len(pts))
+        fig.add_trace(go.Scatter(
+            x=[nudge(d, q) for (_, d, _), q in zip(pts, jit)], y=[p for p, _, _ in pts], mode="markers", name="Members",
+            marker=dict(size=6, color="rgba(20,24,31,0.55)", line=dict(color="rgba(255,255,255,0.6)", width=0.6)),
+            customdata=[(d, LEVELS[k + 1]) for _, d, k in pts],
+            hovertemplate="%{y:.0f} kg/m/s, %{customdata[0]} h: %{customdata[1]}<extra>One member</extra>"))
+    if mean_events:
+        fig.add_trace(go.Scatter(
+            x=[nudge(e[4], 0.8 if e[4] in (24, 48) else 0) for _, e in mean_events], y=[e[3] for _, e in mean_events],
+            mode="markers+text", text=[f"<b>{n}</b>" for n, _ in mean_events], name="Mean forecast",
+            textfont=dict(size=14, color="#111"), marker=dict(size=24, color="#fff", line=dict(color="#111", width=2)),
+            customdata=[(e[4], LEVELS[e[5] + 1]) for _, e in mean_events],
+            hovertemplate="%{y:.0f} kg/m/s, %{customdata[0]} h: %{customdata[1]}<extra>Mean forecast</extra>"))
+    fig.update_layout(title=dict(text=f"{place}: AR scale, {span}<br><sup>{label}</sup>", font_size=13 if phone else 16),
+                      height=470 if phone else 560, margin=dict(l=10, r=10, t=60, b=10), showlegend=True,
+                      legend=dict(orientation="h", y=-0.14, yanchor="top"))
+    fig.update_xaxes(title="AR duration (hours)", range=[0, xmax], dtick=24, showgrid=False, zeroline=False)
+    fig.update_yaxes(title="Peak IVT (kg/m/s)", range=[0, ymax], dtick=250, showgrid=False, zeroline=False)
+    return fig
+
+
+def level_fig(place, label, t, lev, share, mean_events, phone):
+    """Mean AR level at each time as bars, coloured by the closest level."""
+    fig = go.Figure()
+    near = [nearest_level(v) for v in lev]
+    for k in range(6):
+        idx = [i for i, n in enumerate(near) if n == k]
+        fig.add_trace(go.Bar(
+            x=t[idx] if idx else [None], y=[lev[i] for i in idx] if idx else [None], width=STEP_H * 3600000 * 0.92,
+            name=LEVELS[k + 1] if k else "Below 0.5", marker=dict(color=LEVEL_COLORS[k + 1], line=dict(width=0)),
+            customdata=[share[i] for i in idx],
+            hovertemplate="%{x|%a %b %-d, %-I %p}<br>Mean level %{y:.1f}<br>%{customdata:.0f}% of members in an AR"
+                          "<extra></extra>"))
+    top = max(2.0, float(np.max(lev)) + 0.6)
+    for n, e in mean_events:
+        fig.add_annotation(x=t[e[2]], y=lev[e[2]], text=f"<b>{n}</b>", showarrow=False, yshift=13, font_size=15)
+    fig.update_layout(title=dict(text=f"{place}: mean AR level by time<br><sup>{label}</sup>",
+                                 font_size=13 if phone else 16),
+                      height=400 if phone else 560, barmode="overlay", margin=dict(l=10, r=10, t=60, b=10),
+                      legend=dict(orientation="h", y=-0.14, yanchor="top", traceorder="normal"))
+    fig.update_yaxes(title="Mean AR level", range=[0, min(top, 5.4)], dtick=1)
+    fig.update_xaxes(tickformat="%-m/%-d", dtick=(2 if phone else 1) * 86400000)
+    return fig
+
+
 # ---------------------------------------------------------------------------
 # Map
 # ---------------------------------------------------------------------------
 
 @st.cache_data(show_spinner="Drawing the map...", max_entries=24)
-def map_png(field, lat, lon, chance, title, right, footer, spot=None):
+def map_png(field, lat, lon, chance, title, right, footer, spot=None, dots=(), dots_note=""):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.colors import BoundaryNorm, ListedColormap
     from matplotlib.figure import Figure
@@ -234,7 +333,8 @@ def map_png(field, lat, lon, chance, title, right, footer, spot=None):
     cmap = ListedColormap(cols)
     cmap.set_over("#2b0a4d")
     ratio = float(SM.merc_x(lon[-1]) - SM.merc_x(lon[0])) / float(SM.merc_y(lat[-1]) - SM.merc_y(lat[0]))
-    W, top, bottom = 7.6, 0.35, 1.05
+    W, top, bottom = 7.6, 0.35, 1.5 if dots else 1.05
+    cb_y = bottom - 0.39
     H = top + bottom + (W - 0.1) / ratio
     fig = Figure(figsize=(W, H), dpi=100, facecolor="white")
     FigureCanvasAgg(fig)
@@ -249,7 +349,25 @@ def map_png(field, lat, lon, chance, title, right, footer, spot=None):
         p = SM._lines().get(key)
         if p is not None and len(p):
             ax.plot(SM.merc_x(p[:, 0]), SM.merc_y(p[:, 1]), lw=lw, color=col)
-    if spot:
+    import matplotlib.patheffects as pe
+    size = 7.5 if lon[-1] - lon[0] < 20 else 5
+    for name, la_, lo_, k, picked in sorted(dots, key=lambda d: d[4]):        # the selected place goes on top
+        if not (lat[0] < la_ < lat[-1] and lon[0] < lo_ < lon[-1]):
+            continue
+        px, py = SM.merc_x(lo_), SM.merc_y(la_)
+        if picked:
+            ax.plot(px, py, "o", ms=size * 2 + 5, mfc="#111", mec="none", zorder=8)
+            ax.plot(px, py, "o", ms=size * 2 + 2.5, mfc="white", mec="none", zorder=8)
+            ax.plot(px, py, "o", ms=size * 2 - 2, mfc=LEVEL_COLORS[k + 1], mec="#111", mew=1.0, zorder=8)
+            east = lo_ > lon[-1] - 0.25 * (lon[-1] - lon[0])
+            ax.annotate(f"{name}: " + (f"AR {k}" if k else "below AR 1"), (px, py), xytext=(-12 if east else 12, 0),
+                        textcoords="offset points", ha="right" if east else "left", va="center", fontsize=9.5,
+                        fontweight="bold", color="#111", zorder=9,
+                        path_effects=[pe.withStroke(linewidth=3, foreground="white")])
+        else:
+            ax.plot(px, py, "o", ms=size + 3, mfc="white", mec="none", zorder=5)       # stands out on any shading
+            ax.plot(px, py, "o", ms=size, mfc=LEVEL_COLORS[k + 1], mec="#111", mew=0.9, zorder=6)
+    if spot and not dots:
         ax.plot(SM.merc_x(spot[1]), SM.merc_y(spot[0]), "o", ms=5, mfc="white", mec="#111", mew=1.3)
     ax.set_xlim(float(SM.merc_x(lon[0])), float(SM.merc_x(lon[-1])))
     ax.set_ylim(float(SM.merc_y(lat[0])), float(SM.merc_y(lat[-1])))
@@ -260,10 +378,16 @@ def map_png(field, lat, lon, chance, title, right, footer, spot=None):
     SM._fit_header(ax, t, r)
     ax.text(0.995, 0.012, SM.SITE, transform=ax.transAxes, ha="right", va="bottom", fontsize=7, fontweight="bold",
             color="#777", bbox=dict(boxstyle="square,pad=0.2", fc="white", ec="none", alpha=0.75))
-    cb = fig.colorbar(cf, cax=fig.add_axes([0.14, 0.66 / H, 0.72, 0.16 / H]), orientation="horizontal", ticks=lev)
+    cb = fig.colorbar(cf, cax=fig.add_axes([0.14, cb_y / H, 0.72, 0.16 / H]), orientation="horizontal", ticks=lev)
     cb.ax.tick_params(labelsize=8, length=2)
     cb.set_label("% of members" if chance else "IVT (kg/m/s)", fontsize=9)
-    fig.text(0.5, 0.07 / H, footer, ha="center", va="bottom", fontsize=7.5, color="#555")
+    if dots:
+        from matplotlib.lines import Line2D
+        fig.legend([Line2D([], [], ls="", marker="o", ms=7, mfc=LEVEL_COLORS[k + 1], mec="#111", mew=0.9)
+                    for k in range(6)], ["Below AR 1 or none", *LEVELS[2:]], loc="center", bbox_to_anchor=(0.5, 0.40 / H), ncol=6,
+                   frameon=False, fontsize=8, handletextpad=0.2, columnspacing=1.4)
+        fig.text(0.5, 0.21 / H, dots_note, ha="center", va="bottom", fontsize=7.5, color="#555")
+    fig.text(0.5, 0.05 / H, footer, ha="center", va="bottom", fontsize=7.5, color="#555")
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=180, facecolor="white")
     return buf.getvalue()
@@ -353,6 +477,22 @@ def render(refresh_button, presets, phone=False):
         col.metric(f"AR {n} or higher", f"{s[n + 1:].sum():.0f}%")
     st.caption(f"The boxes are for {label_of[model]}.")
 
+    t = _local(common)
+    lev = np.tensordot(w, step_levels(x), axes=1)
+    in_ar = 100.0 * np.tensordot(w, (x >= AR_THRESHOLDS[0]).astype(float), axes=1)
+    mean_ev = [e for e in ar_events(np.tensordot(w, x, axes=1)) if w0 <= common[e[2]] <= w1]
+    mean_ev = [(chr(65 + n), e) for n, e in enumerate(mean_ev)]
+    g1, g2 = st.columns([1, 1.25]) if not phone else (st.container(), st.container())
+    g1.plotly_chart(matrix_fig(pname, label_of[model], span, x, common, w0, w1, mean_ev, phone),
+                    use_container_width=True, config=_config(f"ar_matrix_{_slug(pname)}"))
+    g2.plotly_chart(level_fig(pname, label_of[model], t, lev, in_ar, mean_ev, phone),
+                    use_container_width=True, config=_config(f"ar_by_time_{_slug(pname)}"))
+    st.caption(("Letters are the ARs in the mean forecast for the days you picked. " if mean_ev else
+                "The mean forecast has no AR peaking in the days you picked, so there are no letters. ") +
+               "Small dots are each member's strongest AR in those days. The mean runs weaker than most members when "
+               "they disagree on timing. In the chart by time, each member counts as the level of the AR it is in "
+               "at that hour, and 0 when it is not in one.")
+
     st.markdown("**AR scale trend**")
     _trend_section(place, pname, model, have, w0, w1, span, label_of[model], refresh, phone)
 
@@ -363,6 +503,9 @@ def render(refresh_button, presets, phone=False):
     what = m2.selectbox("Show", [*STATS, *CHANCES], key="ivt_stat",
                         help="Percentiles are worked out at each grid point on its own, so a percentile map is not "
                              "one possible storm.")
+    show_dots = st.checkbox("AR level dots", value=True, key="ivt_dots",
+                            help="Each forecast place, coloured by its mean AR level: the average over members of "
+                                 "the highest level reached in the days picked above, rounded.")
     mc = np.array(sorted(set.intersection(*[set(hours[m].tolist()) for m in used])))
     peak = int(np.argmax(stats(x, w)[0])) if len(mc) == len(common) else 0
     h = st.select_slider("Valid time", options=mc.tolist(), value=int(mc[peak]), key=f"ivt_time_{model}",
@@ -382,9 +525,17 @@ def render(refresh_button, presets, phone=False):
     when = _local([h])[0]
     title = f"IVT {what.lower()}, {when:%a %b %-d, %-I %p} Pacific" if what in STATS else \
         f"{what} IVT, {when:%a %b %-d, %-I %p} Pacific"
+    dots = ()
+    if show_dots:
+        places = tuple((n, float(a), float(b)) for n, (a, b) in presets.items())
+        if place not in presets:
+            places += ((pname, float(la), float(lo)),)
+        levels = place_levels(tuple((m, metas[m]["generated_utc"]) for m in used), places, w0, w1, pts)
+        dots = tuple((n, a, b, nearest_level(levels[n]), n == pname) for n, a, b in places)
     png = map_png(field, glat[iy], glon[ix], what in CHANCES, title, "Blend" if model == "blend" else MODELS[model],
                   "Runs: " + ", ".join(f"{MODELS[m]} {pd.Timestamp(metas[m]['init_utc']):%b %d %H}Z" for m in used),
-                  spot=(la, lo))
+                  spot=(la, lo), dots=dots,
+                  dots_note=f"Dots: mean AR level for {span} (not only the time on the map)")
     if phone:
         st.image(png, use_container_width=True)
     else:
@@ -399,6 +550,8 @@ def render(refresh_button, presets, phone=False):
             "- **AR scale**: an AR lasts as long as IVT stays at 250 or more. Its peak gives a first level: 250 is "
             "AR 1, 500 is AR 2, 750 is AR 3, 1,000 is AR 4 and 1,250 is AR 5. Under 24 hours lowers it by one, and "
             "over 48 hours raises it by one. *Below AR 1* is a weak AR under 24 hours.\n"
+            "- **Mean AR level** (map dots and the chart by time) averages the members' levels, with *Below AR 1* and "
+            "no AR as 0. Dots are rounded to the closest level.\n"
             "- **6-hour steps** can miss a short peak, and durations are rounded to 6 hours, so a member near a "
             "cutoff can land one level off. The published scale uses 3-hour averages.\n"
             "- **An AR already under way** when a run starts, or still going when it ends at day 10, looks shorter "
