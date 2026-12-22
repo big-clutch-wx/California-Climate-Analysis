@@ -113,6 +113,23 @@ def stats(x, w, qs=(10, 50, 90)):
     return mean, out
 
 
+def ar_rank(peak, dur):
+    """AR scale rank of one AR: 0-5, or -1 under 250 kg/m/s."""
+    if peak < AR_THRESHOLDS[0]:
+        return -1
+    return min(int(np.searchsorted(AR_THRESHOLDS, peak, side="right")) + int(dur > 48) - int(dur < 24), 5)
+
+
+def strongest(x, hours, w0, w1):
+    """Each member's strongest AR peaking in the window: [member, (peak IVT, hours)], zeros for no AR."""
+    out = np.zeros((len(x), 2))
+    for m, row in enumerate(x):
+        ev = [e for e in ar_events(row) if w0 <= hours[e[2]] <= w1]
+        if ev:
+            out[m] = max(ev, key=lambda e: (e[5], e[3]))[3:5]
+    return out
+
+
 def ar_events(row):
     """The ARs in one series: [(first step, end step, peak step, peak IVT, hours, rank)], rank 0-5."""
     row = np.asarray(row, float)
@@ -122,8 +139,7 @@ def ar_events(row):
     for a, b in zip(edges[::2], edges[1::2]):                # steps a .. b-1
         k = a + int(np.argmax(row[a:b]))
         dur = int(b - a) * STEP_H
-        rank = int(np.searchsorted(AR_THRESHOLDS, row[k], side="right")) + int(dur > 48) - int(dur < 24)
-        out.append((int(a), int(b), k, float(row[k]), dur, min(rank, 5)))
+        out.append((int(a), int(b), k, float(row[k]), dur, ar_rank(row[k], dur)))
     return out
 
 
@@ -243,13 +259,10 @@ def _bars(names, shares, title, horizontal, phone):
     return fig
 
 
-def matrix_fig(place, label, span, x, hours, w0, w1, mean_events, phone):
-    """The AR scale grid (hours by peak IVT): a dot per member's strongest AR, a letter per AR in the mean."""
-    pts = []
-    for row in x:
-        ev = [e for e in ar_events(row) if w0 <= hours[e[2]] <= w1]
-        if ev:
-            pts.append(max(ev, key=lambda e: (e[5], e[3]))[3:6])
+def matrix_fig(place, label, span, best, typical, mean_events, phone):
+    """The AR scale grid (hours by peak IVT): a dot per member's strongest AR (`best`, from strongest()),
+    the typical member (median peak, median hours), and a faint letter per AR in the mean IVT."""
+    pts = [(p, d, ar_rank(p, d)) for p, d in best.tolist() if p > 0]
     allp = [(p, d) for p, d, _ in pts] + [(e[3], e[4]) for _, e in mean_events]
     xmax = max([72] + [d + 6 for _, d in allp])
     ymax = max([1500] + [np.ceil((p + 50) / 250) * 250 for p, _ in allp])
@@ -277,10 +290,25 @@ def matrix_fig(place, label, span, x, hours, w0, w1, mean_events, phone):
     if mean_events:
         fig.add_trace(go.Scatter(
             x=[nudge(e[4], 0.8 if e[4] in (24, 48) else 0) for _, e in mean_events], y=[e[3] for _, e in mean_events],
-            mode="markers+text", text=[f"<b>{n}</b>" for n, _ in mean_events], name="Mean forecast",
-            textfont=dict(size=14, color="#111"), marker=dict(size=24, color="#fff", line=dict(color="#111", width=2)),
+            mode="markers+text", text=[n for n, _ in mean_events], name="Mean IVT",
+            textfont=dict(size=11, color="rgba(17,17,17,0.75)"),
+            marker=dict(size=18, color="rgba(255,255,255,0.45)", line=dict(color="rgba(17,17,17,0.5)", width=1)),
             customdata=[(e[4], LEVELS[e[5] + 1]) for _, e in mean_events],
-            hovertemplate="%{y:.0f} kg/m/s, %{customdata[0]} h: %{customdata[1]}<extra>Mean forecast</extra>"))
+            hovertemplate="%{y:.0f} kg/m/s, %{customdata[0]} h: %{customdata[1]}<extra>Mean IVT</extra>"))
+        for _, e in mean_events:
+            fig.add_annotation(x=e[4], y=e[3], text="Mean IVT", showarrow=False, yshift=-17, opacity=0.75,
+                               font=dict(size=10, color="#111"), bgcolor="rgba(255,255,255,0.55)", borderpad=1)
+    tp, td = typical
+    if tp > 0:
+        tx = nudge(td, 0.8 if td in (24, 48) else 0)
+        fig.add_trace(go.Scatter(
+            x=[tx], y=[tp], mode="markers", name="Typical member", cliponaxis=False,
+            marker=dict(size=19, symbol="diamond", color="#fff", line=dict(color="#111", width=2.5)),
+            customdata=[(td, LEVELS[ar_rank(tp, td) + 1])],
+            hovertemplate="%{y:.0f} kg/m/s, %{customdata[0]:.0f} h: %{customdata[1]}<extra>Typical member</extra>"))
+        fig.add_annotation(x=tx, y=tp, text="<b>Typical member</b>", showarrow=False, yshift=22,
+                           xanchor="left" if tx < 0.15 * xmax else "right" if tx > 0.85 * xmax else "center",
+                           font=dict(size=12, color="#111"), bgcolor="rgba(255,255,255,0.88)", borderpad=2)
     fig.update_layout(title=dict(text=f"{place}: AR scale, {span}<br><sup>{label}</sup>", font_size=13 if phone else 16),
                       height=470 if phone else 560, margin=dict(l=10, r=10, t=60, b=10), showlegend=True,
                       legend=dict(orientation="h", y=-0.14, yanchor="top"))
@@ -303,7 +331,7 @@ def level_fig(place, label, t, lev, share, mean_events, phone):
                           "<extra></extra>"))
     top = max(2.0, float(np.max(lev)) + 0.6)
     for n, e in mean_events:
-        fig.add_annotation(x=t[e[2]], y=lev[e[2]], text=f"<b>{n}</b>", showarrow=False, yshift=13, font_size=15)
+        fig.add_annotation(x=t[e[2]], y=lev[e[2]], text=n, showarrow=False, yshift=11, font_size=12, opacity=0.65)
     fig.update_layout(title=dict(text=f"{place}: mean AR level by time<br><sup>{label}</sup>",
                                  font_size=13 if phone else 16),
                       height=400 if phone else 560, barmode="overlay", margin=dict(l=10, r=10, t=60, b=10),
@@ -483,15 +511,20 @@ def render(refresh_button, presets, phone=False):
     mean_ev = [e for e in ar_events(np.tensordot(w, x, axes=1)) if w0 <= common[e[2]] <= w1]
     mean_ev = [(chr(65 + n), e) for n, e in enumerate(mean_ev)]
     g1, g2 = st.columns([1, 1.25]) if not phone else (st.container(), st.container())
-    g1.plotly_chart(matrix_fig(pname, label_of[model], span, x, common, w0, w1, mean_ev, phone),
+    best = strongest(x, common, w0, w1)
+    tp, td = (float(v) for v in stats(best, w)[1][1])                       # the blend's models count equally
+    g1.plotly_chart(matrix_fig(pname, label_of[model], span, best, (tp, td), mean_ev, phone),
                     use_container_width=True, config=_config(f"ar_matrix_{_slug(pname)}"))
     g2.plotly_chart(level_fig(pname, label_of[model], t, lev, in_ar, mean_ev, phone),
                     use_container_width=True, config=_config(f"ar_by_time_{_slug(pname)}"))
-    st.caption(("Letters are the ARs in the mean forecast for the days you picked. " if mean_ev else
-                "The mean forecast has no AR peaking in the days you picked, so there are no letters. ") +
-               "Small dots are each member's strongest AR in those days. The mean runs weaker than most members when "
-               "they disagree on timing. In the chart by time, each member counts as the level of the AR it is in "
-               "at that hour, and 0 when it is not in one.")
+    st.caption((f"**Typical member: {LEVELS[ar_rank(tp, td) + 1]}** (peak {tp:.0f} kg/m/s, {td:.0f} hours). "
+                if tp > 0 else "**Typical member: No AR.** ") +
+               "That is the median peak and median duration of the members' strongest ARs in the days you picked, "
+               "with zero for members that have none. Small dots are the members. " +
+               ("The faint letters rate the mean IVT instead, whose peak is flattened and duration stretched when "
+                "members disagree on timing. " if mean_ev else "") +
+               "In the chart by time, each member counts as the level of the AR it is in at that hour, and 0 when it "
+               "is not in one, so its level can differ from the typical member's.")
 
     st.markdown("**AR scale trend**")
     _trend_section(place, pname, model, have, w0, w1, span, label_of[model], refresh, phone)
@@ -552,6 +585,8 @@ def render(refresh_button, presets, phone=False):
             "over 48 hours raises it by one. *Below AR 1* is a weak AR under 24 hours.\n"
             "- **Mean AR level** (map dots and the chart by time) averages the members' levels, with *Below AR 1* and "
             "no AR as 0. Dots are rounded to the closest level.\n"
+            "- **Typical member** takes the median peak and the median duration separately, so it is not one actual "
+            "member. If you picked days with more than one AR, only each member's strongest counts.\n"
             "- **6-hour steps** can miss a short peak, and durations are rounded to 6 hours, so a member near a "
             "cutoff can land one level off. The published scale uses 3-hour averages.\n"
             "- **An AR already under way** when a run starts, or still going when it ends at day 10, looks shorter "
