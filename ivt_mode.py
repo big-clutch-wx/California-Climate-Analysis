@@ -295,9 +295,6 @@ def matrix_fig(place, label, span, best, typical, mean_events, phone):
             marker=dict(size=18, color="rgba(255,255,255,0.45)", line=dict(color="rgba(17,17,17,0.5)", width=1)),
             customdata=[(e[4], LEVELS[e[5] + 1]) for _, e in mean_events],
             hovertemplate="%{y:.0f} kg/m/s, %{customdata[0]} h: %{customdata[1]}<extra>Mean IVT</extra>"))
-        for _, e in mean_events:
-            fig.add_annotation(x=e[4], y=e[3], text="Mean IVT", showarrow=False, yshift=-17, opacity=0.75,
-                               font=dict(size=10, color="#111"), bgcolor="rgba(255,255,255,0.55)", borderpad=1)
     tp, td = typical
     if tp > 0:
         tx = nudge(td, 0.8 if td in (24, 48) else 0)
@@ -306,9 +303,6 @@ def matrix_fig(place, label, span, best, typical, mean_events, phone):
             marker=dict(size=19, symbol="diamond", color="#fff", line=dict(color="#111", width=2.5)),
             customdata=[(td, LEVELS[ar_rank(tp, td) + 1])],
             hovertemplate="%{y:.0f} kg/m/s, %{customdata[0]:.0f} h: %{customdata[1]}<extra>Typical member</extra>"))
-        fig.add_annotation(x=tx, y=tp, text="<b>Typical member</b>", showarrow=False, yshift=22,
-                           xanchor="left" if tx < 0.15 * xmax else "right" if tx > 0.85 * xmax else "center",
-                           font=dict(size=12, color="#111"), bgcolor="rgba(255,255,255,0.88)", borderpad=2)
     fig.update_layout(title=dict(text=f"{place}: AR scale, {span}<br><sup>{label}</sup>", font_size=13 if phone else 16),
                       height=470 if phone else 560, margin=dict(l=10, r=10, t=60, b=10), showlegend=True,
                       legend=dict(orientation="h", y=-0.14, yanchor="top"))
