@@ -857,6 +857,7 @@ def forecast_refresh_button(key):
 
 
 FORECAST_PRESETS = {
+    "Alturas": (41.49, -120.54),
     "Bakersfield": (35.37, -119.02),
     "Bear Valley": (38.49, -120.04),
     "Big Bear City": (34.26, -116.84),
