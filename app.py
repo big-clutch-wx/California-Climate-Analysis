@@ -890,7 +890,7 @@ FORECAST_PRESETS = {
     "San Bernardino": (34.11, -117.29),
     "San Diego": (32.72, -117.16),
     "San Francisco": (37.77, -122.42),
-    "San Jose": (37.34, -121.89),
+    "San Jose": (37.38, -121.98),
     "San Luis Obispo": (35.28, -120.66),
     "Santa Barbara": (34.42, -119.70),
     "Santa Rosa": (38.44, -122.71),
