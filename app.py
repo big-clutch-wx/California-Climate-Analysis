@@ -3995,6 +3995,18 @@ elif analysis_mode == "Extremes / Records":
                     ),
                 }
 
+            # Named in the saved images, which are seen without the page around them.
+            if extreme_type == "Water Years":
+                span_title = "water years"
+                span_note = "Water years, Jul 1 to Jun 30"
+            elif extreme_type == "Recurring Seasonal / Custom Calendar Stretch":
+                a, b = (pd.Timestamp(f"2000-{v}") for v in (extreme_start_mmdd, extreme_end_mmdd))
+                span_title = f"{a:%b} {a.day} to {b:%b} {b.day}"
+                span_note = f"The same dates every year, {span_title}"
+            else:
+                span_title = f"{int(extreme_window_days)}-day periods"
+                span_note = f"Rolling {int(extreme_window_days)}-day window, any time of year"
+
             def show_records(title, ranked):
                 st.subheader(title)
 
@@ -4004,7 +4016,7 @@ elif analysis_mode == "Extremes / Records":
 
                 left, right = st.columns(2)
 
-                def render_table(frame):
+                def render_table(frame, which):
                     if frame.empty:
                         st.info("No valid periods found.")
                         return
@@ -4024,15 +4036,16 @@ elif analysis_mode == "Extremes / Records":
                         display,
                         use_container_width=True,
                         hide_index=True,
-                        title="Wettest and driest periods")
+                        title=f"{title}: {which} {span_title}",
+                        subtitle=span_note)
 
                 with left:
                     st.markdown("**Lowest**")
-                    render_table(ranked["lowest"])
+                    render_table(ranked["lowest"], "driest")
 
                 with right:
                     st.markdown("**Highest**")
-                    render_table(ranked["highest"])
+                    render_table(ranked["highest"], "wettest")
 
             st.header("Regional Records")
 
@@ -4121,7 +4134,8 @@ elif analysis_mode == "Extremes / Records":
                         record_table,
                         use_container_width=True,
                         hide_index=True,
-                        title="Extreme records")
+                        title=f"Driest and wettest {span_title}",
+                        subtitle=span_note)
 
                     table_image.download_button(
                         st,
