@@ -170,13 +170,14 @@ def _nearest(axis, value):
     return int(np.argmin(np.abs(np.asarray(axis, dtype=float) - value)))
 
 
-def wn2_cube_hourly(points, timezone="America/Los_Angeles", model="WN2"):
+def wn2_cube_hourly(points, timezone="America/Los_Angeles", model="WN2", average=False):
     """Hourly member precipitation (mm) for each (lat, lon), from the published run.
 
     Same columns as fetch_daily_precip: member, time (local), grid_index, precip_mm.
     The source is 6-hourly totals on a 0.25 degree grid. Each 6 h total is spread
     evenly over its six hours, labelled by the hour's end like Open-Meteo, so the
     rest of the pipeline (24-hour complete-day rule, regional means) is unchanged.
+    average=True returns one series per member, the mean over the points (grid_index 0).
     """
     prefix, label = CUBE_SOURCES[model]
     cube, meta = load_cube(prefix)
@@ -195,9 +196,13 @@ def wn2_cube_hourly(points, timezone="America/Los_Angeles", model="WN2"):
         names = [f"precipitation_member{i:02d}" for i in range(1, n_members + 1)]
 
     frames = []
-    for gi, (lat, lon) in enumerate(points):
-        i, j = _nearest(cube["lat"], lat), _nearest(cube["lon"], lon)
+    cells = [(_nearest(cube["lat"], lat), _nearest(cube["lon"], lon)) for lat, lon in points]
+    if average:
+        cells = [tuple(np.array(cells).T)]
+    for gi, (i, j) in enumerate(cells):
         win = cube["precip"][:, :, i, j].astype("float32") / scale       # (member, window)
+        if average:
+            win = win.mean(axis=2)
         hourly = win[:, window_of_hour] / width                           # (member, hour)
         frames.append(pd.DataFrame({
             "member": np.repeat(names, hours.size),
@@ -256,6 +261,13 @@ def fetch_daily_precip(points, forecast_days=16, timezone="America/Los_Angeles")
                         "precip_mm": value,
                     })
     return pd.DataFrame(rows)
+
+
+def region_plume(points, model, max_days=15):
+    """(6-hourly member totals averaged over the points, last data hour) from the published run."""
+    import plume
+    raw = wn2_cube_hourly(points, model=model, average=True)
+    return plume.steps(raw, member_region_means(raw, max_days=max_days)), raw["time"].max()
 
 
 def member_region_means(raw, max_days=15):
@@ -466,7 +478,7 @@ def fetch_point_members(lat, lon, model_id, forecast_days=16,
     return long[["member", "time", "grid_index", "precip_mm"]]
 
 
-def fetch_point_blend(lat, lon, forecast_days=15, variable="precipitation"):
+def fetch_point_blend(lat, lon, forecast_days=15, variable="precipitation", steps=None):
     """Daily member totals for every blend model. Returns (per_model, errors).
 
     variable="snowfall" reads Open-Meteo's snowfall for every model (the model cubes
@@ -474,6 +486,8 @@ def fetch_point_blend(lat, lon, forecast_days=15, variable="precipitation"):
 
     A model that fails is reported in errors and left out, so one outage does
     not blank the whole page.
+
+    steps: an empty dict to fill with each model's 6-hourly running totals for the member plume.
     """
     per_model, errors = {}, {}
     for i, (name, model_id) in enumerate(BLEND_MODELS):
@@ -495,6 +509,9 @@ def fetch_point_blend(lat, lon, forecast_days=15, variable="precipitation"):
                 raise ValueError("no complete forecast days returned")
             # Last hour with data (local time), for the coverage readout in the app.
             daily.attrs["data_end"] = raw.dropna(subset=["precip_mm"])["time"].max()
+            if steps is not None:
+                import plume
+                steps[name] = plume.steps(raw, daily)
             per_model[name] = daily
         except Exception as exc:  # noqa: BLE001 - shown to the user per model
             errors[name] = str(exc)

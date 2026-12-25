@@ -2269,11 +2269,16 @@ elif analysis_mode == "Medium-Range Forecast":
         st.error("forecast.py is missing from the app folder.")
         st.stop()
 
+    import plume
+    if not hasattr(forecast, "region_plume"):       # an older copy still loaded from before an update
+        import importlib
+        forecast = importlib.reload(forecast)
+
     # The local date is part of the cache key, so a new forecast day triggers a
     # fresh fetch and the chart's date range moves forward.
     # FORECAST_CACHE_VERSION changes whenever the fetch logic changes, so results
     # cached by an older version of forecast.py are not reused from disk.
-    FORECAST_CACHE_VERSION = "cube-v1"
+    FORECAST_CACHE_VERSION = "cube-v2"
     forecast_day_key = (
         FORECAST_CACHE_VERSION + "|"
         + pd.Timestamp.now(tz="America/Los_Angeles").strftime("%Y-%m-%d")
@@ -2319,6 +2324,23 @@ elif analysis_mode == "Medium-Range Forecast":
         return forecast.fig_cumulative(summary, mean_label=mean_label,
                                        font_size=FONT_CUMULATIVE_CHART,
                                        compact=PHONE_VIEW, what=what)
+
+    def graph_choice(key, models):
+        """(show the plume?, model or 'Blend') for the graph at the top."""
+        g1, g2 = st.columns(2)
+        plume_on = g1.radio("Graph", ["Mean and range", "Member plume"], horizontal=True, key=f"{key}_graph",
+                            help="Member plume draws every ensemble member. Hover or tap a line to see its "
+                                 "total.") == "Member plume"
+        which = g2.radio("Members from", models, horizontal=True, key=f"{key}_from") if plume_on else None
+        return plume_on, which
+
+    def show_plume(place, which, steps, ends, what="precipitation"):
+        """steps {model: frame} and ends {model: last data hour} for the models to draw."""
+        n = sum(df.shape[1] for df in steps.values())
+        runs = ", ".join(f"{m} {inferred_init(ends[m])}" for m in steps if ends.get(m) is not None)
+        name = "blend" if which == "Blend" else which
+        plume.show(st, steps, f"{place}: total {what}, {name}, {n} members (in)",
+                   note=f"Runs: {runs}" if runs else "", what=what, phone=PHONE_VIEW)
 
     def daily_matrix_fig(matrix, use_chance, threshold_in):
         return forecast.fig_daily_matrix(matrix, use_chance, threshold_in,
@@ -2465,7 +2487,11 @@ elif analysis_mode == "Medium-Range Forecast":
             # Last hour with data (local time), used to work out the model run.
             daily.attrs["data_end"] = raw.dropna(subset=["precip_mm"])["time"].max()
             daily.attrs["source"] = raw.attrs.get("source", "Open-Meteo")
-            return daily, fetched_at
+            return daily, fetched_at, plume.steps(raw, daily)
+
+        @st.cache_data(ttl=6 * 3600, show_spinner="Averaging the members over the region...", max_entries=40)
+        def cached_region_plume(points, model, day_key):
+            return forecast.region_plume(list(points), model)
 
         # TEMPORARY: California forecast is paused to avoid spending API quota
         # until the WeatherNext data arrives. Remove this set to re-enable it.
@@ -2484,7 +2510,7 @@ elif analysis_mode == "Medium-Range Forecast":
                 continue
 
             try:
-                per_member, fetched_at = cached_member_means(
+                per_member, fetched_at, wn2_steps = cached_member_means(
                     tuple(points), 15, forecast_day_key
                 )
             except Exception as exc:
@@ -2505,7 +2531,27 @@ elif analysis_mode == "Medium-Range Forecast":
                 f"Retrieved {fetched_at.strftime('%b %d, %Y %H:%M')} UTC"
             )
 
-            _plot(cumulative_fig(summary), use_container_width=True)
+            plume_on, which = graph_choice(f"fc_top_{region_name}", ["WN2", "EPS", "AIFS-ENS", "Blend"])
+            if not plume_on:
+                _plot(cumulative_fig(summary), use_container_width=True)
+            else:
+                rsteps, rends, missing = {}, {}, []
+                for m in (["WN2", "EPS", "AIFS-ENS"] if which == "Blend" else [which]):
+                    if m == "WN2":
+                        rsteps[m], rends[m] = wn2_steps, data_end
+                        continue
+                    try:
+                        rsteps[m], rends[m] = cached_region_plume(tuple(points), m, forecast_day_key)
+                    except Exception as exc:  # noqa: BLE001
+                        missing.append(f"{m} ({exc})")
+                if missing:
+                    st.warning(f"Unavailable right now: {', '.join(missing)}."
+                               + (" The blend uses the remaining models." if which == "Blend" and rsteps else ""))
+                if rsteps:
+                    show_plume(region_name, which, rsteps, rends)
+                if which != "WN2":
+                    st.caption("The table and everything below it are still WN2 only."
+                               + (" Each model counts equally in the blend." if which == "Blend" else ""))
             show_forecast_table(summary)
 
             # Daily precipitation matrix for this region (chance of rain or median).
@@ -2625,12 +2671,13 @@ elif analysis_mode == "Medium-Range Forecast":
 
         @st.cache_data(ttl=6 * 3600, show_spinner="Fetching WeatherNext 2, EPS and AIFS-ENS...")
         def cached_point_blend(lat, lon, day_key, variable):
+            steps = {}
             per_model, errors = forecast.fetch_point_blend(lat, lon, forecast_days=15,
-                                                           variable=variable)
-            return per_model, errors, pd.Timestamp.now(tz="UTC")
+                                                           variable=variable, steps=steps)
+            return per_model, errors, pd.Timestamp.now(tz="UTC"), steps
 
         try:
-            per_model, model_errors, fetched_at = cached_point_blend(
+            per_model, model_errors, fetched_at, point_steps = cached_point_blend(
                 round(float(lat), 2), round(float(lon), 2), forecast_day_key,
                 "snowfall" if sp_snow else "precipitation",
             )
@@ -2678,8 +2725,16 @@ elif analysis_mode == "Medium-Range Forecast":
                 "that have them; those days are not part of the blend."
             )
 
-        _plot(cumulative_fig(summary, mean_label="Blend mean", what=sp_what),
-                        use_container_width=True)
+        plume_on, which = graph_choice("fc_top_point", ["Blend", *per_model])
+        if plume_on:
+            chosen = list(per_model) if which == "Blend" else [which]
+            show_plume(point_name, which, {m: point_steps[m] for m in chosen},
+                       {m: per_model[m].attrs.get("data_end") for m in chosen}, sp_what)
+            if which != "Blend":
+                st.caption("The table and daily matrix below are still the blend.")
+        else:
+            _plot(cumulative_fig(summary, mean_label="Blend mean", what=sp_what),
+                  use_container_width=True)
         show_forecast_table(summary)
 
         st.markdown(f"**Daily {sp_what} matrix**")
